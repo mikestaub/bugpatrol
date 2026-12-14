@@ -13,6 +13,8 @@ import {
   type ClaimVerdict,
   type CoverageFile,
   type FixProposal,
+  type FrictionThemesFile,
+  fingerprintDecision,
   fixerAttempts,
   formatHttpExchange,
   type Issue,
@@ -137,7 +139,7 @@ const ALL = { maxBodyChars: Number.POSITIVE_INFINITY };
  */
 export type SessionCandidate = Candidate & {
   /** `unverified`: a pull request review could not compare it with the base build, so it decided nothing. */
-  state: 'waiting' | 'filed' | 'dismissed' | 'unverified' | 'ignored';
+  state: 'waiting' | 'filed' | 'dismissed' | 'unverified' | 'ignored' | 'friction';
   issueId?: string;
   /** The exchange of an API capture, as the server formats it. */
   text?: string;
@@ -287,19 +289,21 @@ export class AgentReader {
     const triage = this.triage();
     const candidates = this.candidates(id).map((candidate): SessionCandidate => {
       // A later run can find the same failure again: the judge's decision on its fingerprint counts.
-      const triaged = triage[candidate.fingerprint];
+      const triaged = fingerprintDecision(triage, candidate.fingerprint, session.persona);
       const issueId = issueOf.get(candidate.id) ?? (triaged?.decision === 'filed' ? triaged.issueId : undefined);
       const state = !isSessionEligible(session)
         ? 'ignored'
         : issueId
           ? 'filed'
-          : unverified.has(candidate.id)
-            ? 'unverified'
-            : dismissed.has(candidate.id) || triaged?.decision === 'dismissed'
-              ? 'dismissed'
-              : awaitsJudge(candidate, dismissed)
-                ? 'waiting'
-                : 'ignored';
+          : decided.some((line) => line.candidateId === candidate.id && line.decision === 'friction')
+            ? 'friction'
+            : unverified.has(candidate.id)
+              ? 'unverified'
+              : dismissed.has(candidate.id) || triaged?.decision === 'dismissed'
+                ? 'dismissed'
+                : awaitsJudge(candidate, dismissed)
+                  ? 'waiting'
+                  : 'ignored';
       const { capture } = candidate.evidence;
       return {
         ...candidate,
@@ -330,12 +334,16 @@ export class AgentReader {
 
   /** Every candidate that waits for the judge, newest first. */
   waiting(): Candidate[] {
-    const filed = [...this.issues().flatMap((issue) => issue.candidateIds), ...Object.keys(this.triage())];
+    const filed = this.issues().flatMap((issue) => issue.candidateIds);
+    const entries = this.triage();
     return this.sessions(Infinity)
       .filter(isSessionEligible)
       .flatMap((session) => {
         const decided = new Set([...filed, ...this.decisions(session.id).map((line) => line.candidateId)]);
-        return this.candidates(session.id).filter((candidate) => awaitsJudge(candidate, decided));
+        return this.candidates(session.id).filter(
+          (candidate) =>
+            !fingerprintDecision(entries, candidate.fingerprint, session.persona) && awaitsJudge(candidate, decided),
+        );
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
@@ -600,6 +608,24 @@ export class AgentReader {
       waiting,
       github,
       live: detail ? { summary: detail.session, events, capture } : null,
+      frictionThemes: Object.values(
+        readJson<FrictionThemesFile>(paths.frictionThemes(this.root, this.profile))?.themes ?? {},
+      ),
+      sessionReports: sessions.flatMap((s) =>
+        s.persona
+          ? [
+              {
+                sessionId: s.id,
+                persona: s.persona,
+                goal: s.personaGoal,
+                success: s.personaSuccess,
+                status: s.outcomeStatus,
+                reason: s.outcomeReason,
+                ...s.personaReport,
+              },
+            ]
+          : [],
+      ),
       recentSessions: sessions.slice(0, 6),
       screens: [...appmap.screens].sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt)).slice(0, 8),
     };

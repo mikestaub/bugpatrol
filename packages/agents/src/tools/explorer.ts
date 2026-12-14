@@ -8,6 +8,7 @@ import {
   type Candidate,
   type Evidence,
   fingerprint,
+  fingerprintDecision,
   formatHttpExchange,
   formatJsonAt,
   type HttpExchange,
@@ -29,6 +30,7 @@ import type { AgentSession } from '../session.js';
 import { reportFingerprint } from '../sweep.js';
 import type { Tool, ToolResult } from '../types.js';
 import { lessonTools } from './memory.js';
+import { personaTools } from './persona.js';
 
 /** The cases that an explorer request can cover. A no-auth request needs no credentials, which the tool never drops. */
 type RequestCase = Exclude<SweepCaseId, 'no-auth'>;
@@ -145,8 +147,21 @@ function exchangeText(exchange: HttpExchange, contract?: Contract): string {
   }`;
 }
 
-function observationText(observation: Observation, contract?: Contract): string {
-  const elements = observation.elements;
+function observationText(observation: Observation, contract?: Contract, persona = false): string {
+  // Accessible names can be tooltips the person has never seen. Let the screenshot supply the text.
+  const elements = persona
+    ? observation.elements
+        .filter(
+          ({ box }) =>
+            box.width > 0 &&
+            box.height > 0 &&
+            box.x + box.width > 0 &&
+            box.y + box.height > 0 &&
+            box.x < observation.viewport.width &&
+            box.y < observation.viewport.height,
+        )
+        .map((element) => ({ ...element, name: '', value: undefined }))
+    : observation.elements;
   const degraded =
     observation.degradedReason ??
     (observation.capture.kind === 'image' && !observation.terminal && !elements.length
@@ -198,7 +213,7 @@ function terminalLines(terminal: NonNullable<Observation['terminal']>): string[]
 }
 
 /** The evidence of the last capture: its PNG and a terminal's text, or the redacted exchange of an API. */
-function captureEvidence(session: AgentSession): Evidence | undefined {
+export function captureEvidence(session: AgentSession): Evidence | undefined {
   const capture = session.lastObservation?.capture;
   if (capture?.kind === 'http')
     return capture.exchange && { kind: 'http', exchange: session.vars.redact(capture.exchange) as HttpExchange };
@@ -218,7 +233,10 @@ async function observe(session: AgentSession, label: string, summary?: string): 
   return {
     content: [
       ...(observation.capture.kind === 'image' ? [{ type: 'image' as const, png: observation.capture.png }] : []),
-      { type: 'text', text: session.vars.redact(observationText(observation, contract)) as string },
+      {
+        type: 'text',
+        text: session.vars.redact(observationText(observation, contract, !!session.workspace.persona)) as string,
+      },
     ],
     meta: { summary: summary ?? `Looked at ${observation.title || observation.location}`, capture },
   };
@@ -389,7 +407,7 @@ async function act(session: AgentSession, action: DriverAction, recorded?: Routi
 }
 
 function resolveOldRef(session: AgentSession, ref?: string): { ref: string; message: string } | undefined {
-  if (!ref || session.lastObservation?.elements.some((item) => item.ref === ref)) return;
+  if (session.workspace.persona || !ref || session.lastObservation?.elements.some((item) => item.ref === ref)) return;
   const old = session.previousObservation?.elements.find((item) => item.ref === ref);
   if (!old) return;
   const matches =
@@ -1344,10 +1362,18 @@ export function explorerTools(
     },
     {
       name: 'record_screen',
-      description: 'Record this screen and its routine in the app map.',
+      description: session.workspace.persona
+        ? 'Capture this screen for this session only.'
+        : 'Record this screen and its routine in the app map.',
       inputSchema: schema({ id: string, name: string, description: string }, ['id', 'name', 'description']),
       async run(input) {
         const id = slug(arg(input, 'id'));
+        if (session.workspace.persona) {
+          const result = await observe(session, id);
+          session.lastScreenId = id;
+          session.lastScreenLocation = screenKey(session.lastObservation!);
+          return result;
+        }
         const name = arg(input, 'name');
         const description = arg(input, 'description');
         await session.activity(`Recording ${name}`);
@@ -1611,7 +1637,11 @@ export function explorerTools(
           observedAt: session.lastCapturedAt,
           createdAt: new Date().toISOString(),
         };
-        const decided = (await session.workspace.readTriage()).fingerprints[candidate.fingerprint];
+        const decided = fingerprintDecision(
+          (await session.workspace.readTriage()).fingerprints,
+          candidate.fingerprint,
+          session.workspace.persona?.name,
+        );
         if (decided?.decision === 'dismissed')
           return text(`Not reported: the QA lead dismissed this before (${decided.reason}). Continue.${fallback}`);
         if (decided?.decision === 'filed' && decided.issueId) {
@@ -1674,11 +1704,13 @@ export function explorerTools(
       run: (input) => act(session, { kind: 'window', match: arg(input, 'match') }),
     });
   }
-  tools.push(...lessonTools(session, 'explorer'));
-  if (session.driver?.platform === 'desktop') return tools.filter((tool) => tool.name !== 'open');
+  const persona = session.workspace.persona;
+  if (!persona) tools.push(...lessonTools(session, 'explorer'));
+  const available = persona ? personaTools(session, persona, tools) : tools;
+  if (session.driver?.platform === 'desktop') return available.filter((tool) => tool.name !== 'open');
   if (session.driver?.platform === 'cli')
-    return tools.filter((tool) => !['tap', 'type', 'scroll', 'back', 'open'].includes(tool.name));
+    return available.filter((tool) => !['tap', 'type', 'scroll', 'back', 'open'].includes(tool.name));
   return session.driver?.platform === 'api'
-    ? tools.filter((tool) => !['tap', 'type', 'press', 'scroll', 'back', 'open'].includes(tool.name))
-    : tools;
+    ? available.filter((tool) => !['tap', 'type', 'press', 'scroll', 'back', 'open'].includes(tool.name))
+    : available;
 }

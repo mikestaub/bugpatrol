@@ -8,6 +8,7 @@ import {
   isSessionEligible,
   judgedRetests,
   paths,
+  shortHash,
 } from '@bugpatrol/core';
 import { captureParts, evidenceParts, isExchangeFile, screenshotOf } from '../evidence.js';
 import {
@@ -68,7 +69,7 @@ const citesOwnIssue = (item: Item, text: string) =>
   ownIssue(item) !== undefined && new RegExp(`#${ownIssue(item)}\\b`).test(text);
 /** A stored skip that cites the item's own issue was a false duplicate, so it does not hold the item back. */
 const skipHolds = (item: Item, skip: Issue['publishSkipped']) =>
-  skip !== undefined && !citesOwnIssue(item, skip.reason);
+  item.issue.kind !== 'friction' && skip !== undefined && !citesOwnIssue(item, skip.reason);
 const result = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], isError });
 const schema = (properties: Record<string, unknown> = {}, required: string[] = []) => ({
   type: 'object',
@@ -118,9 +119,30 @@ async function reuseFiled(
   for (const issue of issues) {
     handled.add(issue.id);
     try {
-      const found = issue.github
+      let found = issue.github
         ? { ...issue.github, stateReason: issue.github.stateReason ?? null }
-        : await findIssueByFingerprint(gh, repo, issue.fingerprint);
+        : await findIssueByFingerprint(gh, repo, issue.markerKey ?? issue.fingerprint);
+      // A stateless publisher may discover the collision only on GitHub.
+      if (
+        !issue.github &&
+        issue.causeKey &&
+        !issue.markerKey &&
+        found &&
+        'causeHash' in found &&
+        found.causeHash !== shortHash(issue.causeKey)
+      ) {
+        issue.markerKey = shortHash(`${issue.fingerprint}:${issue.causeKey}`);
+        await workspace.saveIssue(issue);
+        found = await findIssueByFingerprint(gh, repo, issue.markerKey);
+      }
+      // Another checkout may have judged the causes in the opposite order.
+      if (!found && issue.markerKey && issue.causeKey) {
+        const original = await findIssueByFingerprint(gh, repo, issue.fingerprint);
+        if (original?.causeHash === shortHash(issue.causeKey)) {
+          issue.markerKey = undefined;
+          found = original;
+        }
+      }
       if (!found) {
         handled.delete(issue.id);
         continue;
@@ -212,23 +234,27 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
   if (!config.agents.github.enabled && !deps.dryRun) return [];
   const workspace = new Workspace(root, config.profile);
   const gh = deps.gh ?? defaultGh;
-  const fixes = new Map((await workspace.listFixes()).map((fix) => [fix.issueId, fix]));
+  const issuesOnly = config.agents.github.pullRequests === 'off';
+  const fixes = new Map((issuesOnly ? [] : await workspace.listFixes()).map((fix) => [fix.issueId, fix]));
   const issues = (await workspace.listIssues()).filter((issue) => !deps.issueIds || deps.issueIds.includes(issue.id));
   let items: Item[] = issues.flatMap((issue): Item[] => {
     // A fixed issue was resolved, possibly by another PR, so neither a PR nor an issue is owed.
     if (issue.status === 'dismissed' || issue.status === 'fixed' || issue.fixRejected) return [];
     // Bugpatrol opens no PR for an external fix; for publish, the issue has no fix of its own.
-    const found = fixes.get(issue.id);
+    const found = issue.kind === 'friction' ? undefined : fixes.get(issue.id);
     const fix = found?.external ? undefined : found;
     if (fix?.status === 'rejected') return [];
     if (fix && !fix.pr && publishable(fix)) {
       const item: Item = { kind: 'pr', issue, fix };
       return skipHolds(item, issue.publishSkipped) ? [] : [item];
     }
-    if (issue.publishSkipped) return [];
+    if (issue.kind !== 'friction' && issue.publishSkipped) return [];
     if (
       !issue.github &&
-      rank[issue.severity] >= rank[config.agents.github.issueMinSeverity] &&
+      rank[issue.severity] >=
+        rank[
+          issue.kind === 'friction' ? config.agents.github.frictionMinSeverity : config.agents.github.issueMinSeverity
+        ] &&
       (!fix || ['declined', 'failed'].includes(fix.status))
     )
       return [{ kind: 'issue' as const, issue, fix }];
@@ -281,12 +307,17 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
   let ending = 'finished without publishing or skipping it';
   const publishErrors = new Map<string, string>();
   let assetsReady = false;
-  let labelsReady = false;
+  const labelsReady = new Set<string>();
+  const labelsFor = (issue: Issue) =>
+    issue.kind === 'friction'
+      ? [...new Set([...config.agents.github.labels, config.agents.github.frictionLabel])]
+      : config.agents.github.labels;
   const get = (id: string) => items.find((item) => item.issue.id === id && !done.has(id));
   const pathsFor = (item: Item, candidates: Candidate[]) =>
     new Set(
       [
         screenshotOf(item.issue.evidence.capture),
+        ...(item.issue.screenshots ?? []),
         ...candidates.map((candidate) => screenshotOf(candidate.evidence.capture)),
         ...(item.fix?.retests ?? []).flatMap((retest) => [
           retest.before,
@@ -299,7 +330,7 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
   // The repo's own recent titles teach the judge its types and scopes.
   let recentTitles: string[] = [];
   let filed: string[] = [];
-  if (resolved) {
+  if (resolved && !issuesOnly) {
     try {
       recentTitles = (
         await gh([
@@ -323,6 +354,8 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
     } catch {
       /* Style hints are optional. */
     }
+  }
+  if (resolved) {
     try {
       filed = await listFiled(gh, resolved.repo, config);
     } catch {
@@ -341,7 +374,7 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
           const list = items
             .filter((item) => !done.has(item.issue.id))
             .map((item) =>
-              `${item.issue.id} [${item.kind}, ${item.issue.severity}, fix: ${item.fix?.status ?? 'none'}, retest: ${item.fix?.retests?.at(-1)?.outcome ?? 'none'}]: ${item.issue.title} ${ownIssueNote(item)}`.trimEnd(),
+              `${item.issue.id} [${item.issue.kind === 'friction' ? 'friction' : item.kind}, ${item.issue.severity}, fix: ${item.fix?.status ?? 'none'}, retest: ${item.fix?.retests?.at(-1)?.outcome ?? 'none'}]: ${item.issue.title}${item.issue.causeKey ? ` (cause ${item.issue.causeKey})` : ''} ${ownIssueNote(item)}`.trimEnd(),
             )
             .join('\n');
           const style = recentTitles.length
@@ -440,10 +473,9 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
                 await ensureAssetsBranch(gh, resolved.repo, config.agents.github.assetsBranch);
                 assetsReady = true;
               }
-              if (!labelsReady) {
-                await ensureLabels(gh, resolved.repo, config.agents.github.labels);
-                labelsReady = true;
-              }
+              const labels = labelsFor(item.issue).filter((label) => !labelsReady.has(label));
+              await ensureLabels(gh, resolved.repo, labels);
+              for (const label of labels) labelsReady.add(label);
               // Exchanges and diagnostics are inline text.
               for (const path of images)
                 urls.set(
@@ -501,9 +533,11 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
               const opened = await createIssue(gh, {
                 repo: resolved!.repo,
                 title,
-                body,
-                labels: config.agents.github.labels,
-                fingerprint: item.issue.fingerprint,
+                body: item.issue.causeKey
+                  ? `<!-- bugpatrol:cause=${shortHash(item.issue.causeKey)} -->\n${body}`
+                  : body,
+                labels: labelsFor(item.issue),
+                fingerprint: item.issue.markerKey ?? item.issue.fingerprint,
               });
               url = opened.url;
               item.issue.github = { ...opened, at: new Date().toISOString() };
@@ -534,6 +568,8 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
         async run(input) {
           const item = get(String(input.issue_id));
           if (!item) return result('Unknown or already handled issue.', true);
+          if (item.issue.kind === 'friction')
+            return result('Publish this triaged friction even when the app works as designed.', true);
           const reason = String(input.reason ?? '').trim();
           if (!reason) return result('A reason is required.', true);
           if (citesOwnIssue(item, reason)) return result(`${ownIssueNote(item)} Publish it instead of skipping.`, true);
@@ -561,7 +597,14 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
       {
         role: 'judge',
         sessionId: record.id,
-        system: judgePublishSystem(lessonsFor(await workspace.readMemory(), 'judge')),
+        system:
+          judgePublishSystem(lessonsFor(await workspace.readMemory(), 'judge')) +
+          (items.some((item) => item.issue.causeKey)
+            ? '\nCheck cause keys before deduplicating. Publish distinct causes even when titles match.'
+            : '') +
+          (items.some((item) => item.issue.kind === 'friction')
+            ? '\nFriction items are already triaged. Publish each even when behaviour is intended. Never skip friction.'
+            : ''),
         prompt: vars.redact(
           `${deps.dryRun ? 'DRY RUN: publish writes a local draft file, and nothing goes to GitHub. Say "drafted", not "published".\n' : ''}Review and publish these items:\n${items.map((item) => `${item.issue.id}: ${item.issue.title}`).join('\n')}`,
         ) as string,

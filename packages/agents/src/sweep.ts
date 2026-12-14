@@ -15,6 +15,7 @@ import {
   type CoverageFile,
   type EndpointKey,
   fingerprint,
+  fingerprintDecision,
   type HttpExchange,
   type HttpMethod,
   type RoutineStep,
@@ -410,7 +411,11 @@ async function propose(
   route: { blocking: boolean; reason: string },
 ): Promise<void> {
   const print = findingFingerprint(finding);
-  const decided = (await session.workspace.readTriage()).fingerprints[print];
+  const decided = fingerprintDecision(
+    (await session.workspace.readTriage()).fingerprints,
+    print,
+    session.workspace.persona?.name,
+  );
   if (decided?.decision === 'dismissed') {
     finding.dismissed = true;
     return;

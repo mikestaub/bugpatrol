@@ -164,6 +164,7 @@ describe('session report', () => {
       dismissed: 0,
       unverified: 0,
       ignored: 0,
+      friction: 0,
     });
     expect(detail.report.groups.map((group) => [group.label, group.count, group.assertions])).toEqual([
       ['the status is 500', 2, ['contract:status', 'contract:no-5xx', 'status']],

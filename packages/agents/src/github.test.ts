@@ -370,6 +370,14 @@ describe('GitHub state sync', () => {
       },
     };
   }
+  it('syncs issues without querying PRs in issues-only mode', async () => {
+    const f = await fixture();
+    f.config.agents.github.pullRequests = 'off';
+    await f.workspace.saveFix(fix());
+    await syncGitHub(f.root, f.config, { gh: f.gh });
+    expect(f.calls.some((args) => args[0] === 'issue')).toBe(true);
+    expect(f.calls.some((args) => args[0] === 'pr')).toBe(false);
+  });
   it('rejects a closed PR once and records lessons and an event', async () => {
     const f = await fixture();
     await f.workspace.saveIssue(issue());

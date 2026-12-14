@@ -8,6 +8,7 @@ A repo can test more than one app config, for example its desktop app with `bugp
 
 | File | Default config (`bugpatrol.yml`) | Profile `cli` (`cli.yml`) |
 | --- | --- | --- |
+| Personas | `.bugpatrol/personas/*.md` | Shared with the default config |
 | App map | `.bugpatrol/appmap.json` | `.bugpatrol/cli/appmap.json` |
 | Routines | `.bugpatrol/routines/` | `.bugpatrol/cli/routines/` |
 | Endpoint inventory | `.bugpatrol/endpoints.yml` | `.bugpatrol/cli/endpoints.yml` |
@@ -79,7 +80,7 @@ agents:
   github:
     enabled: false
     repo: owner/name            # optional: default is the repo of app.source
-    pullRequests: ready         # ready | draft
+    pullRequests: ready         # ready | draft | off
     issueMinSeverity: major     # a bug with no fix becomes an issue at this severity or worse
     labels: [bugpatrol]
     assetsBranch: bugpatrol-assets # the orphan branch that holds report images
@@ -345,6 +346,45 @@ Each step saves a screenshot of the terminal, `NNN-<label>.png`, and its text be
 
 [Backend testing](backend-testing.md#test-an-http-api) tells how the sweep, the
 request policy, and the deploy check use these keys.
+
+## Explorer personas
+
+See [Personas and friction](personas.md) for scheduling, triage and publishing. Give each persona a unique name and one task. For example, save this as
+`.bugpatrol/personas/reader.md`.
+
+```markdown
+---
+name: Sam
+role: Reader
+experience: new
+goal: Save a book for later
+success: The book appears in my reading list
+patience: 3
+maxSteps: 20
+---
+I usually browse on my phone and read on the train.
+```
+
+All seven fields are required. Use positive integers for failed attempts
+(`patience`) and the step limit (`maxSteps`). The text below the second
+delimiter gives the person's background. Configuring `agents.explorer.personas`
+requires an enabled judge. Its `mode` accepts `all` (default) or `rotate`.
+
+A `new` persona sees no map. A `familiar` persona sees the map. Both can
+replay only `enter-app`. An `expert` can also replay other routines. Persona
+sessions leave the shared map, routines and lessons unchanged.
+
+Keep safety rules outside experience blocks in the app guide.
+
+```markdown
+Never send a message.
+<!-- bugpatrol: experience familiar expert -->
+The reading list is in the library.
+<!-- /bugpatrol -->
+```
+
+Raw observations stay in `.bugpatrol/runs/friction.jsonl` for the default
+profile. Only theme decisions are shared on the state branch.
 
 ## Runtimes
 

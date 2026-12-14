@@ -1,5 +1,5 @@
 import { Workspace } from '@bugpatrol/agents';
-import { type Candidate, ConfigError, type SessionSummary } from '@bugpatrol/core';
+import { type Candidate, ConfigError, fingerprintDecision, type SessionSummary } from '@bugpatrol/core';
 
 /**
  * `bugpatrol findings list [--session <id>]`: the candidates of the last
@@ -46,8 +46,9 @@ export async function runFindingsCommand(
     const issue = issues.find((each) => each.candidateIds.includes(candidate.id));
     if (issue) return `filed as ${issue.id}`;
     const decision = decided.get(candidate.id);
+    if (decision?.decision === 'friction') return 'rerouted to friction';
     if (decision) return `${decision.decision === 'unverified' ? 'unverified' : 'dismissed'}: ${decision.reason}`;
-    const earlier = triage[candidate.fingerprint];
+    const earlier = fingerprintDecision(triage, candidate.fingerprint, session.persona);
     if (earlier) return earlier.decision === 'filed' ? `filed as ${earlier.issueId}` : `dismissed: ${earlier.reason}`;
     if (candidate.route?.to === 'ignore') return `ignored: ${candidate.route.reason}`;
     if (candidate.route?.to === 'judge') return 'waits for the judge';

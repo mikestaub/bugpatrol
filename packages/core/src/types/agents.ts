@@ -262,6 +262,7 @@ export type AppMap = {
  * from an invariant, a pixel diff, the decider, or the explorer's own eyes.
  */
 export type Candidate = {
+  persona?: string;
   id: string;
   sessionId: string;
   screenId?: string;
@@ -372,6 +373,13 @@ export function withMovedRetests(fix: FixProposal, dir: string): FixProposal {
 export type IssueStatus = 'new' | 'filed' | 'fixing' | 'fix-proposed' | 'waits-for-deploy' | 'fixed' | 'dismissed';
 
 export type Issue = {
+  kind?: 'bug' | 'friction';
+  causeKey?: string;
+  markerKey?: string;
+  themeId?: string;
+  observationIds?: string[];
+  screenshots?: string[];
+  consequence?: string;
   version: 1;
   id: string;
   fingerprint: string;
@@ -833,6 +841,8 @@ export type AgentStatus = {
 export type AgentsFile = {
   version: 1;
   patrol?: {
+    personaCommits?: Record<string, string>;
+    personaCursor?: number;
     cycle: number;
     state: 'running' | 'stopped';
     startedAt: string;
@@ -865,7 +875,56 @@ export function isSessionEligible(session: SessionSummary): boolean {
   return !session.fatalInfrastructure && session.eligibility !== 'quarantined' && session.status !== 'failed';
 }
 
+export type FrictionObservation = {
+  id: string;
+  sessionId: string;
+  night: string;
+  eligibility: 'eligible' | 'quarantined';
+  persona: string;
+  goal: string;
+  commit?: string;
+  screen: string;
+  expectation: string;
+  what_happened: string;
+  attempts: number;
+  recovery: string;
+  screenshots: string[];
+  consequence: string;
+};
+
+export type FrictionThemeDecision = 'file_issue' | 'watch' | 'dismiss';
+export type FrictionTheme = {
+  status?: 'watch' | 'filed' | 'dismissed' | 'not_planned';
+  persona?: string;
+  sightings?: { id: string; persona: string; night: string }[];
+  id: string;
+  title: string;
+  consequence: string;
+  severity: Severity;
+  observationIds: string[];
+  decision: FrictionThemeDecision;
+  reason: string;
+  issueId?: string;
+};
+export type FrictionThemesFile = { version: 1; themes: Record<string, FrictionTheme> };
+
+export type PersonaSessionReport = {
+  claimedOutcome?: PersonaSessionReport['outcome'];
+  successJudged?: boolean;
+  successCheckReason?: string;
+  outcome: 'goal_met' | 'not_met' | 'gave_up';
+  wrong_turns: { expectation: string; what_happened: string }[];
+  recovery: string;
+  first_change: string;
+  final_friction?: FrictionObservation;
+};
+
 export type SessionSummary = {
+  persona?: string;
+  personaReport?: PersonaSessionReport;
+  personaGoal?: string;
+  personaSuccess?: string;
+  finalEvidence?: Evidence;
   guestNetwork?: 'open' | 'nat-blocked';
   eligibility?: 'eligible' | 'quarantined';
   night?: string;
@@ -919,5 +978,21 @@ export type DeployFile = {
  */
 export type TriageFile = {
   version: 1;
-  fingerprints: Record<string, { decision: 'filed' | 'dismissed'; issueId?: string; reason: string; at: string }>;
+  fingerprints: Record<
+    string,
+    { decision: 'filed' | 'dismissed'; source?: 'human' | 'judge'; issueId?: string; reason: string; at: string }
+  >;
 };
+
+export function decisionKey(fingerprint: string, persona?: string): string {
+  return persona ? JSON.stringify([persona, fingerprint]) : fingerprint;
+}
+
+/** A human issue closure and a prior filing need a cause comparison in persona mode. */
+export function fingerprintDecision(entries: TriageFile['fingerprints'], fingerprint: string, persona?: string) {
+  const global = entries[fingerprint];
+  if (!persona) return global;
+  if (global?.source === 'human' && !global.issueId) return global;
+  const local = entries[decisionKey(fingerprint, persona)];
+  return local?.decision === 'dismissed' && !local.issueId ? local : undefined;
+}

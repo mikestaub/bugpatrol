@@ -280,7 +280,7 @@ export async function runFixer(
       .map((issue) => issue.id),
   );
   const eligible = all.filter((issue) => {
-    if (!owned.has(issue.id)) return false;
+    if (issue.kind === 'friction' || !owned.has(issue.id)) return false;
     if (issue.status === 'dismissed') return false;
     if (opts.issueIds && !opts.issueIds.includes(issue.id)) return false;
     if (

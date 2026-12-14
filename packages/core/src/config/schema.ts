@@ -598,6 +598,7 @@ export const agentsSchema = z
       .strictObject({
         ...roleBase,
         use: runtimeFor('explorer', { runtime: 'model' }),
+        personas: z.strictObject({ mode: z.enum(['all', 'rotate']).default('all') }).optional(),
         /** Full coverage needs many actions: one step is one tool call. */
         maxSteps: z.number().int().positive().default(150),
       })
@@ -655,7 +656,9 @@ export const agentsSchema = z
       .strictObject({
         enabled: z.boolean().default(false),
         repo: z.string().optional(),
-        pullRequests: z.enum(['draft', 'ready']).default('ready'),
+        pullRequests: z.enum(['draft', 'ready', 'off']).default('ready'),
+        frictionMinSeverity: z.enum(['cosmetic', 'minor', 'major', 'critical']).default('minor'),
+        frictionLabel: z.string().default('friction'),
         issueMinSeverity: z.enum(['cosmetic', 'minor', 'major', 'critical']).default('major'),
         assetsBranch: z.string().default('bugpatrol-assets'),
         labels: z.array(z.string()).default(['bugpatrol']),
@@ -811,6 +814,12 @@ export const bugpatrolConfigSchema = z
     logs: z.array(logSourceSchema).default([]),
   })
   .superRefine((config, ctx) => {
+    if (config.agents.explorer.personas && !config.agents.judge.enabled)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['agents', 'judge', 'enabled'],
+        message: 'Persona runs require an enabled judge',
+      });
     if (config.app.platform !== 'desktop') {
       for (const phase of ['setup', 'teardown'] as const)
         config.app[phase].forEach((step, index) => {

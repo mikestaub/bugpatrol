@@ -146,6 +146,12 @@ export class CuaDriver implements Driver {
     }
   }
 
+  private persona = false;
+
+  enableVisibleOnly() {
+    this.persona = true;
+  }
+
   platformNote() {
     return this.environment?.platformNote();
   }
@@ -536,7 +542,7 @@ export class CuaDriver implements Driver {
       ...args,
       pid: this.target.pid,
       window_id: this.target.window_id,
-      delivery_mode: this.options.deliveryMode,
+      delivery_mode: this.persona ? 'foreground' : this.options.deliveryMode,
     }).catch((error: unknown) => this.deliveryFailure(error));
   }
 
@@ -593,9 +599,21 @@ export class CuaDriver implements Driver {
     const { x, y, width, height } = element.box;
     const framed = width > 0 && height > 0;
     const outside = x + width <= 0 || y + height <= 0 || x >= fresh.viewport.width || y >= fresh.viewport.height;
-    if (this.options.visibleOnly && framed && outside)
+    if ((this.options.visibleOnly || this.persona) && framed && outside)
       throw new Error('Refused off-screen target outside the visible window');
+    if (this.persona && !framed) throw new Error('Refused accessibility-only target without a visible frame');
     return { element, locator, accessibilityOnly: !framed || outside };
+  }
+
+  private async click(element: UiElement) {
+    if (!this.persona) return this.input('click', { element_token: element.ref });
+    // A physical click hits the foreground modal even when the accessibility tree includes its parent.
+    const { x, y, width, height } = element.box;
+    const { viewport } = this.lastObservation!;
+    await this.input('click', {
+      x: Math.floor((Math.max(0, x) + Math.min(viewport.width, x + width)) / 2),
+      y: Math.floor((Math.max(0, y) + Math.min(viewport.height, y + height)) / 2),
+    });
   }
 
   async act(action: DriverAction): Promise<ActResult> {
@@ -603,17 +621,22 @@ export class CuaDriver implements Driver {
       return await this.control.agent(async () => {
         if (this.observedVersion !== this.control.version)
           throw new Error('Desktop state changed; look again before acting');
+        if (this.persona && this.mac) {
+          await this.refreshTarget();
+          if (this.observedVersion !== this.control.version)
+            throw new Error('Window changed; look again before acting');
+        }
         let target: { element?: UiElement; locator?: Locator; accessibilityOnly?: boolean } = {};
         switch (action.kind) {
           case 'tap':
             target = await this.resolve(action);
-            if (target.element) await this.input('click', { element_token: target.element.ref });
+            if (target.element) await this.click(target.element);
             else if (target.locator?.point) await this.input('click', target.locator.point);
             else throw new Error('Tap requires a current ref, named locator, or explicit screenshot point');
             break;
           case 'type':
             target = await this.resolve(action);
-            if (target.element) await this.input('click', { element_token: target.element.ref });
+            if (target.element) await this.click(target.element);
             if (!action.append) {
               await this.key(this.mac ? 'cmd+a' : 'ctrl+a');
               await this.key(this.mac ? 'Delete' : 'BackSpace');

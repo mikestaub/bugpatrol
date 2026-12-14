@@ -27,7 +27,7 @@ export type ToolResult = {
  * for, so the finding is not lost in the finish text.
  */
 export function handsBack(name: string): boolean {
-  return name.startsWith('finish') || name === 'report_bug';
+  return name.startsWith('finish') || name === 'report_bug' || name === 'report_friction';
 }
 
 /**
@@ -41,10 +41,18 @@ export function useStep(name: string, tools: Tool[], budget: { steps: number; ma
     budget.steps++;
     return undefined;
   }
-  const text = tools.some((tool) => tool.name === 'report_bug')
-    ? 'The step budget is used. Report each bug that you found and did not report yet with report_bug, then call finish.'
-    : 'The step budget is used. Call finish now.';
+  const text = tools.some((tool) => tool.name === 'finish_task')
+    ? 'The step budget is used. Report outstanding bugs and friction, then call finish_task with any final_friction.'
+    : tools.some((tool) => tool.name === 'report_bug')
+      ? 'The step budget is used. Report each bug that you found and did not report yet with report_bug, then call finish.'
+      : 'The step budget is used. Call finish now.';
   return { content: [{ type: 'text', text }], isError: true };
+}
+
+export function isExplorerAction(name: string): boolean {
+  return (
+    !handsBack(name) && !['look', 'list_screens', 'record_screen', 'spec', 'accessibility_snapshot'].includes(name)
+  );
 }
 
 export type Tool = {
@@ -56,6 +64,7 @@ export type Tool = {
 };
 
 export type RoleTask = {
+  persona?: boolean;
   role: AgentRole;
   sessionId: string;
   /** Stable instructions: who the agent is, the rules, the app guide. */

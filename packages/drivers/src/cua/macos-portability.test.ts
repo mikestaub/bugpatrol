@@ -341,3 +341,20 @@ it('retries a still-approved parent before consulting crash diagnostics', async 
   expect((await driver.observe()).title).toBe(parent.title);
   expect(checkCrashReport).not.toHaveBeenCalled();
 });
+
+it('uses visible points instead of accessibility presses for persona clicks', async () => {
+  const { driver, fake, requests } = fixture();
+  fake.state.elements = [
+    { element_token: 'ax', role: 'AXButton', label: 'Background' },
+    { element_token: 'shown', role: 'AXButton', label: 'Shown', screenshot_frame: { x: 10, y: 10, w: 6, h: 4 } },
+  ];
+  await driver.connect();
+  driver.enableVisibleOnly();
+  expect((await driver.act({ kind: 'tap', ref: 'ax' })).ok).toBe(false);
+  expect((await driver.act({ kind: 'tap', ref: 'shown' })).ok).toBe(true);
+  expect(requests('click')).toEqual([expect.objectContaining({ x: 13, y: 12, delivery_mode: 'foreground' })]);
+  expect(requests('click')[0]).not.toHaveProperty('element_token');
+  fake.windows.push({ ...parent, title: 'Sheet', window_id: 12, parent_window_id: 9 });
+  expect((await driver.act({ kind: 'press', key: 'Return' })).ok).toBe(false);
+  expect(requests('press_key')).toHaveLength(0);
+});

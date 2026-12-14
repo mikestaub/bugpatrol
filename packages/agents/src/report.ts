@@ -19,6 +19,7 @@ export function buildReport(input: ReportInput): string {
     path && imageUrl(path) ? `<img src="${imageUrl(path)}" width="${width}">` : '';
   const screens = [
     { screenId: issue.screenId, path: screenshotOf(issue.evidence.capture) },
+    ...(issue.screenshots ?? []).map((path) => ({ path, screenId: undefined })),
     ...input.candidates.map((candidate) => ({
       screenId: candidate.screenId,
       path: screenshotOf(candidate.evidence.capture),
@@ -43,14 +44,18 @@ export function buildReport(input: ReportInput): string {
     input.summary,
     '## What happened',
     body,
-    ...(capture.kind === 'diagnostic'
-      ? [
-          '## Crash diagnostic',
-          [capture.summary, capture.path, capture.excerpt].filter(Boolean).join('\n').replace(/^/gm, '    '),
-        ]
-      : capture.kind === 'http'
-        ? ['## Request', httpBlock(capture.exchange)]
-        : ['## Screenshots', shots.join('\n\n') || 'No screenshots available.']),
+    ...(issue.kind === 'friction'
+      ? shots.length
+        ? ['## Screenshots', shots.join('\n\n')]
+        : []
+      : capture.kind === 'diagnostic'
+        ? [
+            '## Crash diagnostic',
+            [capture.summary, capture.path, capture.excerpt].filter(Boolean).join('\n').replace(/^/gm, '    '),
+          ]
+        : capture.kind === 'http'
+          ? ['## Request', httpBlock(capture.exchange)]
+          : ['## Screenshots', shots.join('\n\n') || 'No screenshots available.']),
   ];
   if (kind === 'pr' && fix) {
     parts.push(

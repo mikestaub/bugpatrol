@@ -53,7 +53,7 @@ export function similarLesson(lessons: Lesson[], role: LessonRole, text: string)
   const mine = words(text);
   let best: { lesson: Lesson; score: number } | undefined;
   for (const lesson of lessons) {
-    if (lesson.role !== role || lesson.retired) continue;
+    if (lesson.role !== role || lesson.retired || lesson.scope?.startsWith('persona:')) continue;
     const theirs = words(lesson.text);
     const shared = [...mine].filter((word) => theirs.has(word)).length;
     const score = shared / Math.max(1, Math.min(mine.size, theirs.size));
@@ -105,7 +105,9 @@ export function lessonTools(session: AgentSession, role: LessonRole): Tool[] {
         const target = roles.includes(input.for as LessonRole) ? (input.for as LessonRole) : role;
         const { lessons } = await session.workspace.readMemory();
         const confirmed = input.same
-          ? lessons.find((lesson) => lesson.id === input.same && !lesson.retired)
+          ? lessons.find(
+              (lesson) => lesson.id === input.same && !lesson.retired && !lesson.scope?.startsWith('persona:'),
+            )
           : undefined;
         if (confirmed) {
           // The exact text again, so upsertLessons counts one more hit on it.

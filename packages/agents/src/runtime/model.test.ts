@@ -301,3 +301,58 @@ describe('ModelRuntime', () => {
     });
   });
 });
+
+it('allows one persona action per turn and hands back friction and the outcome after the last step', async () => {
+  const ran: string[] = [];
+  const tools = ['tap', 'press', 'report_friction', 'finish_task'].map((name) => ({
+    ...finish,
+    name,
+    async run() {
+      ran.push(name);
+      return { content: [], done: name === 'finish_task' };
+    },
+  }));
+  let turn = 0;
+  const runtime = new ModelRuntime(
+    { runtime: 'model', via: 'openai', model: 'test' },
+    {
+      fetch: async () => {
+        const names = [['tap', 'press'], ['tap'], ['report_friction', 'finish_task']][turn++]!;
+        return response({ choices: [{ message: { tool_calls: names.map((name, i) => call(name, String(i))) } }] });
+      },
+    },
+  );
+  const result = await runtime.run({ ...task(tools, 2), persona: true }, () => {});
+  expect(ran).toEqual(['tap', 'tap', 'report_friction', 'finish_task']);
+  expect(result).toMatchObject({ steps: 2, finished: true });
+});
+
+it('requires a separate model turn to read final evidence before judging the same persona', async () => {
+  let turn = 0;
+  const ran: string[] = [];
+  const names = ['review_persona_session', 'judge_persona_outcome'];
+  const tools = names.map((name) => ({
+    ...finish,
+    name,
+    async run() {
+      ran.push(`${turn} ${name}`);
+      return { content: [], done: name === 'judge_persona_outcome' };
+    },
+  }));
+  const model = new ModelRuntime(
+    { runtime: 'model', via: 'openai', model: 'test' },
+    {
+      fetch: async () => {
+        turn++;
+        const calls = (turn === 1 ? names : names.slice(1)).map((name, i) => ({
+          id: String(i),
+          type: 'function',
+          function: { name, arguments: '{"session_id":"s"}' },
+        }));
+        return response({ choices: [{ message: { tool_calls: calls } }] });
+      },
+    },
+  );
+  await model.run({ ...task(tools), role: 'judge' }, () => {});
+  expect(ran).toEqual(['1 review_persona_session', '2 judge_persona_outcome']);
+});

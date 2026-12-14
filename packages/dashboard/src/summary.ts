@@ -199,6 +199,7 @@ export type SessionReport = {
 };
 
 const STATE_WORDS: Record<SessionCandidate['state'], string> = {
+  friction: 'Rerouted to friction',
   waiting: 'Wait for the judge',
   filed: 'Filed as issues',
   dismissed: 'Dismissed by the judge',
@@ -230,6 +231,7 @@ export function sessionReport(
     dismissed: 0,
     unverified: 0,
     ignored: 0,
+    friction: 0,
   };
   const groups = new Map<string, FindingGroup>();
   const byCase = new Map<string, number>();

@@ -86,17 +86,23 @@ export class AgentSession {
   async finishExploration(failure?: string): Promise<SessionSummary> {
     if (failure !== undefined || this.cancelled) this.recordFatalInfrastructure(failure ?? 'Interrupted');
     const eligible = !this.fatalInfrastructure && (this.observed || !!this.crash);
-    const tested = eligible && (this.observed || this.startupCrash);
+    const persona = this.workspace.persona;
+    const tested = eligible && (persona ? !!this.crash : this.observed || this.startupCrash);
     const outcomeReason =
       this.fatalInfrastructure ??
       this.crash?.summary ??
-      (this.observed ? 'Observed the app' : 'No successful observation');
+      (persona
+        ? 'No judged task outcome or confirmed product failure'
+        : this.observed
+          ? 'Observed the app'
+          : 'No successful observation');
     const effects = this.effects.splice(0);
     this.stagedBaselines.clear();
     const record = await this.workspace.endSession(this.sessionId, {
       eligibility: eligible ? 'eligible' : 'quarantined',
-      outcomeStatus: tested ? 'tested' : this.observed || this.crash ? 'partial' : 'not tested',
+      outcomeStatus: tested ? 'tested' : persona || this.observed || this.crash ? 'partial' : 'not tested',
       outcomeReason,
+      ...(this.crash && { finalEvidence: { ...this.crash, kind: 'diagnostic' as const } }),
       fatalInfrastructure: this.fatalInfrastructure,
       status: eligible ? 'finished' : 'failed',
       candidates: (await this.workspace.readCandidates(this.sessionId)).length,

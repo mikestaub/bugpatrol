@@ -335,7 +335,7 @@ export async function runAgentCommand(
           isSessionEligible(item) &&
           item.role === 'explorer' &&
           item.profile === workspace.profile &&
-          item.candidates > 0 &&
+          (item.candidates > 0 || !!item.persona) &&
           item.status !== 'running',
       )
       .slice(0, 5);

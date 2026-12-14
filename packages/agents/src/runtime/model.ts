@@ -3,6 +3,7 @@ import { MODEL_KEYS, MODEL_ROUTES } from '@bugpatrol/decide';
 import {
   type EventSink,
   handsBack,
+  isExplorerAction,
   type RoleOutcome,
   type RoleTask,
   type Runtime,
@@ -234,9 +235,11 @@ export class ModelRuntime implements Runtime {
         handBack = { ...task, tools: finish };
         tell(
           messages,
-          finish.some((tool) => tool.name === 'report_bug')
-            ? 'Your steps are used. Call finish now with what you did and what you did not reach, and in the same turn report_bug for each bug that you found and did not report yet.'
-            : 'Your steps are used. Call finish now with what you did and what you did not reach.',
+          task.persona
+            ? 'Your steps are used. Report remaining bugs and friction now, then call finish_task with any final_friction in this turn.'
+            : finish.some((tool) => tool.name === 'report_bug')
+              ? 'Your steps are used. Call finish now with what you did and what you did not reach, and in the same turn report_bug for each bug that you found and did not report yet.'
+              : 'Your steps are used. Call finish now with what you did and what you did not reach.',
         );
       }
       const current = handBack ?? task;
@@ -284,7 +287,12 @@ export class ModelRuntime implements Runtime {
         if (textOnly >= 3) {
           return outcome('done', lastText);
         }
-        tell(messages, 'Call one of the tools. Call finish when you are done.');
+        tell(
+          messages,
+          task.persona
+            ? 'Use a tool or call finish_task when done.'
+            : 'Call one of the tools. Call finish when you are done.',
+        );
       } else {
         textOnly = 0;
         const calls = await this.runCalls(
@@ -325,6 +333,8 @@ export class ModelRuntime implements Runtime {
   ): Promise<{ done?: boolean; timeout?: boolean; output?: string }> {
     const anthroResults: Record<string, unknown>[] = [];
     const images: Record<string, unknown>[] = [];
+    let acted = false;
+    const reviews = new Set<unknown>();
     for (const [index, call] of calls.entries()) {
       const tool = task.tools.find((item) => item.name === call.name);
       const started = Date.now();
@@ -332,7 +342,19 @@ export class ModelRuntime implements Runtime {
       let result: ToolResult;
       let timer: NodeJS.Timeout | undefined;
       try {
-        const refused = useStep(call.name, task.tools, budget);
+        const action = task.persona && isExplorerAction(call.name);
+        const refused: ToolResult | undefined =
+          call.name === 'judge_persona_outcome' && reviews.has(call.input.session_id)
+            ? {
+                content: [{ type: 'text', text: 'Read the final evidence before judging this session next turn.' }],
+                isError: true,
+              }
+            : action && acted
+              ? {
+                  content: [{ type: 'text', text: 'Read the screen before taking another action next turn.' }],
+                  isError: true,
+                }
+              : useStep(call.name, task.tools, budget);
         if (refused) {
           result = refused;
         } else if (call.invalidJson) {
@@ -340,6 +362,8 @@ export class ModelRuntime implements Runtime {
         } else if (!tool) {
           result = { content: [{ type: 'text', text: `Error: Unknown tool ${call.name}` }], isError: true };
         } else {
+          if (action) acted = true;
+          if (call.name === 'review_persona_session') reviews.add(call.input.session_id);
           result = await Promise.race([
             tool.run(call.input),
             new Promise<ToolResult>((_, reject) => {

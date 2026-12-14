@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path';
 import {
   awaitsJudge,
   type Candidate,
+  decisionKey,
+  fingerprintDecision,
   fitLesson,
   formatHttpExchange,
   type Issue,
@@ -17,6 +19,7 @@ import { portabilityWarning } from '../routine-paths.js';
 import type { AgentSession } from '../session.js';
 import type { Tool, ToolResult } from '../types.js';
 import { lessonTools } from './memory.js';
+import { misunderstanding, personaJudgeTools } from './persona-judge.js';
 
 const response = (value: string): ToolResult => ({ content: [{ type: 'text', text: value }] });
 const schema = (properties: Record<string, unknown>, required: string[] = []) => ({
@@ -81,17 +84,19 @@ export async function pendingCandidates(session: AgentSession, sessionIds: strin
   const filed = issues.flatMap((item) => item.candidateIds);
   // A fingerprint filed to a fixed issue passes again, so a later sighting can reopen it as a regression.
   const fixed = new Set(issues.filter((item) => item.status === 'fixed').map((item) => item.id));
-  const triaged = Object.entries((await session.workspace.readTriage()).fingerprints)
-    .filter(([, entry]) => !(entry.decision === 'filed' && entry.issueId && fixed.has(entry.issueId)))
-    .map(([fingerprint]) => fingerprint);
+  const triage = (await session.workspace.readTriage()).fingerprints;
   const pending: Candidate[] = [];
   for (const id of sessionIds) {
     // A candidate of another profile belongs to another app: its repro would land in the wrong folder.
     const record = await session.workspace.readSession(id);
     if (!record || !isSessionEligible(record) || record.profile !== session.workspace.profile) continue;
-    const decided = new Set([...filed, ...triaged, ...(await decisions(session, id))]);
-    for (const candidate of await session.workspace.readCandidates(id))
-      if (awaitsJudge(candidate, decided)) pending.push(candidate);
+    const decided = new Set([...filed, ...(await decisions(session, id))]);
+    for (const candidate of await session.workspace.readCandidates(id)) {
+      const entry = fingerprintDecision(triage, candidate.fingerprint, record.persona);
+      if (entry && !(entry.decision === 'filed' && entry.issueId && fixed.has(entry.issueId))) continue;
+      if (awaitsJudge(candidate, decided))
+        pending.push({ ...candidate, ...(record.persona && { persona: record.persona }) });
+    }
   }
   return pending;
 }
@@ -107,15 +112,17 @@ function triageEntries(
   const entries: TriageFile['fingerprints'] = {};
   for (const candidate of candidates) {
     if (candidate.source === 'pixel-diff') continue;
-    entries[candidate.fingerprint] = { decision, issueId, reason, at };
+    entries[decisionKey(candidate.fingerprint, candidate.persona)] = { decision, issueId, reason, at };
   }
   return entries;
 }
 
 /** The pending candidates outside `chosen` that share a fingerprint with one in it: a decision on it decides them. */
 function sameFingerprint(pending: Candidate[], chosen: Candidate[]): Candidate[] {
-  const prints = new Set(chosen.filter((item) => item.source !== 'pixel-diff').map((item) => item.fingerprint));
-  return pending.filter((item) => !chosen.includes(item) && prints.has(item.fingerprint));
+  const prints = new Set(
+    chosen.filter((item) => item.source !== 'pixel-diff' && !item.persona).map((item) => item.fingerprint),
+  );
+  return pending.filter((item) => !item.persona && !chosen.includes(item) && prints.has(item.fingerprint));
 }
 
 /** The sentence that names the candidates a decision took along, so none leaves the list unseen. */
@@ -126,9 +133,16 @@ function joined(siblings: Candidate[], verb: string): string {
 }
 
 /** Judge tools make every acceptance or dismissal auditable. */
-export function judgeTools(session: AgentSession, sessionIds: string[], runtimeLabel: string): Tool[] {
+export function judgeTools(
+  session: AgentSession,
+  sessionIds: string[],
+  runtimeLabel: string,
+  personaMode = !!session.config.agents.explorer.personas,
+): Tool[] {
   return [
-    ...lessonTools(session, 'judge'),
+    ...(personaMode
+      ? personaJudgeTools(session, sessionIds, runtimeLabel, () => pendingCandidates(session, sessionIds))
+      : lessonTools(session, 'judge')),
     {
       name: 'list_candidates',
       description: 'List undecided candidates and existing issues.',
@@ -140,12 +154,14 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
           candidates: candidates.map((item) => ({
             id: item.id,
             summary: item.summary,
+            persona: item.persona,
             severity: item.severity,
             fingerprint: item.fingerprint,
           })),
           issues: issues.map((item) => ({
             id: item.id,
             title: item.title,
+            ...(personaMode && { cause_key: item.causeKey, reason: item.judgement.reason, kind: item.kind }),
             fingerprint: item.fingerprint,
             status: item.status,
           })),
@@ -210,6 +226,12 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
           {
             candidate_ids: { type: 'array', items: string },
             issue_id: string,
+            ...(personaMode && {
+              cause_key: {
+                type: 'string',
+                description: 'Stable cause identifier, reused for duplicates. Distinct causes need distinct keys.',
+              },
+            }),
             title: string,
             body: string,
             severity: { type: 'string', enum: ['cosmetic', 'minor', 'major', 'critical'] },
@@ -260,8 +282,30 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
         const sightings = new Set(candidates.map((item) => item.sessionId)).size;
         const first = candidates[0]!;
         const now = new Date().toISOString();
-        // A named issue wins; otherwise the same fingerprint means the same issue.
-        const existing = named ?? (await session.workspace.findIssueByFingerprint(first.fingerprint));
+        // Persona candidates can share a title but have different causes.
+        const persona = candidates.some((c) => c.persona);
+        const causeKey = persona && typeof input.cause_key === 'string' ? input.cause_key.trim() : undefined;
+        const collisions = persona
+          ? (await session.workspace.listIssues()).filter(
+              (i) => i.kind !== 'friction' && i.fingerprint === first.fingerprint,
+            )
+          : [];
+        if (named?.kind === 'friction' || (persona && named?.causeKey && causeKey && named.causeKey !== causeKey))
+          return { ...response('The named issue has a different cause.'), isError: true };
+        if (persona && collisions.length && !named && !causeKey)
+          return {
+            ...response(
+              'Compare the existing causes. Supply issue_id for a duplicate or cause_key for a distinct cause.',
+            ),
+            isError: true,
+          };
+        const existing =
+          named ??
+          (persona
+            ? collisions.find((i) => i.causeKey === causeKey)
+            : await session.workspace.findIssueByFingerprint(first.fingerprint));
+        const markerKey =
+          !existing && causeKey && collisions.length ? shortHash(`${first.fingerprint}:${causeKey}`) : undefined;
         if (existing?.status === 'dismissed') {
           return { ...response(`Issue ${existing.id} was dismissed; dismiss this candidate instead.`), isError: true };
         }
@@ -270,6 +314,7 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
           // Same-fingerprint siblings can span several eligible sessions.
           issue = {
             ...existing,
+            ...(causeKey && !existing.causeKey && { causeKey }),
             candidateIds: [...new Set([...existing.candidateIds, ...ids])],
             occurrences: existing.occurrences + sightings,
             lastSeenAt: now,
@@ -283,12 +328,15 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
               : {}),
           };
         } else {
-          const id = `iss_${shortHash(`${first.fingerprint}:${now}`)}`;
+          const id = `iss_${markerKey ?? shortHash(`${first.fingerprint}:${now}`)}`;
           const repro = await saveRepro(session, id, issueTitle(title), first, now);
           issue = {
             version: 1,
             id,
             fingerprint: first.fingerprint,
+            ...(persona && { kind: 'bug' as const }),
+            ...(causeKey && { causeKey }),
+            ...(markerKey && { markerKey }),
             title: issueTitle(title),
             body: String(input.body),
             severity: input.severity as Issue['severity'],
@@ -308,6 +356,12 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
         }
         await session.workspace.saveIssue(issue);
         await session.workspace.recordTriage(triageEntries(candidates, 'filed', issue.judgement.reason, issue.id));
+        for (const id of new Set(candidates.filter((c) => c.persona).map((c) => c.sessionId))) {
+          await session.workspace.updateSession(id, {
+            outcomeStatus: 'tested',
+            outcomeReason: `Confirmed product failure: ${issue.id}`,
+          });
+        }
         const merged = Boolean(existing);
         const verb =
           existing?.status === 'fixed' ? 'Regression:' : merged ? `Added to (x${issue.occurrences})` : 'Filed';
@@ -333,6 +387,8 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
         if (candidates.length !== ids.length || !ids.length) {
           return { ...response('Unknown or decided candidate id'), isError: true };
         }
+        if (candidates.some((c) => c.persona) && misunderstanding(String(input.reason)))
+          return { ...response('Use reroute_to_friction for misunderstood intended behaviour.'), isError: true };
         const siblings = sameFingerprint(pending, candidates);
         for (const candidate of candidates) {
           const { capture } = candidate.evidence;
@@ -364,7 +420,11 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
             })}\n`,
           );
         }
-        await session.workspace.recordTriage(triageEntries(candidates, 'dismissed', String(input.reason)));
+        // A decision on a known cause must never silence another cause sharing its fingerprint.
+        const known = new Set((await session.workspace.listIssues()).map((issue) => issue.fingerprint));
+        const reusable = candidates.filter((candidate) => !candidate.persona || !known.has(candidate.fingerprint));
+        if (reusable.length)
+          await session.workspace.recordTriage(triageEntries(reusable, 'dismissed', String(input.reason)));
         if (input.update_baseline !== true)
           for (const candidate of candidates) {
             if (candidate.source !== 'explorer') continue;
@@ -372,7 +432,7 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
               {
                 role: 'explorer',
                 source: 'dismissal',
-                scope: candidate.screenId,
+                scope: candidate.persona ? `persona:${candidate.persona}` : candidate.screenId,
                 text: fitLesson(`Do not report: ${candidate.summary} — ${String(input.reason)}`),
               },
             ]);

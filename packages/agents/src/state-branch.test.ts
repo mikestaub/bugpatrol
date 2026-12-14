@@ -72,7 +72,14 @@ describe('the state branch', () => {
     write(a, 'runs/coverage.json', coverage);
     write(a, 'runs/issues/i1.json', issue('i1'));
     write(a, 'runs/triage.json', triage);
-    write(a, 'runs/agents.json', { version: 1, patrol: { state: 'running', pid: 42, commit: 'abc' }, agents: [] });
+    const themes = { version: 1, themes: { shelf: { id: 'shelf', decision: 'watch' } } };
+    write(a, 'runs/friction-themes.json', themes);
+    write(a, 'runs/friction.jsonl', { sessionId: 'private' });
+    write(a, 'runs/agents.json', {
+      version: 1,
+      patrol: { state: 'running', pid: 42, commit: 'abc', personaCommits: { Ada: 'abc' }, personaCursor: 1 },
+      agents: [],
+    });
     write(a, 'appmap.json', { version: 1, screens: [{ id: 'home' }] });
     write(a, 'routines/login.json', { id: 'login' });
     expect((await pushState(a, STATE_BRANCH)).commit).toBeTruthy();
@@ -82,10 +89,18 @@ describe('the state branch', () => {
     expect(read(b, 'runs/coverage.json')).toEqual(coverage);
     expect(read(b, 'runs/issues/i1.json')).toEqual(issue('i1'));
     expect(read(b, 'runs/triage.json')).toEqual(triage);
+    expect(read(b, 'runs/friction-themes.json')).toEqual(themes);
+    expect(onBranch(b)).not.toContain('runs/friction.jsonl');
     expect(read(b, 'appmap.json')).toEqual({ version: 1, screens: [{ id: 'home' }] });
     expect(read(b, 'routines/login.json')).toEqual({ id: 'login' });
-    // Only the tested commit is shared: the pid and the live state stay this machine's.
-    expect(read(b, 'runs/agents.json').patrol).toEqual({ state: 'running', pid: 7, commit: 'abc' });
+    // Only scheduling progress is shared: the pid and the live state stay this machine's.
+    expect(read(b, 'runs/agents.json').patrol).toEqual({
+      state: 'running',
+      pid: 7,
+      commit: 'abc',
+      personaCommits: { Ada: 'abc' },
+      personaCursor: 1,
+    });
     // The state branch never touches main or the checkout.
     expect(git(b, 'status', '--porcelain')).toBe('?? .bugpatrol/appmap.json\n?? .bugpatrol/routines/');
     expect(git(b, 'ls-remote', 'origin', 'main').split('\t')[0]).toBe(git(b, 'rev-parse', 'HEAD'));
@@ -117,17 +132,36 @@ describe('the state branch', () => {
     write(a, 'runs/memory.json', { version: 1, lessons: [{ id: 'la', text: 'a' }] });
     write(b, 'runs/issues/from-b.json', issue('from-b'));
     write(b, 'runs/memory.json', { version: 1, lessons: [{ id: 'lb', text: 'b' }] });
+    for (const [root, id] of [
+      [a, 'one'],
+      [b, 'two'],
+    ] as const)
+      write(root, 'runs/friction-themes.json', {
+        version: 1,
+        themes: {
+          search: {
+            id: 'search',
+            decision: 'watch',
+            observationIds: [id],
+            sightings: [{ id, night: id, persona: 'Sam' }],
+          },
+        },
+      });
     await Promise.all([pushState(a, STATE_BRANCH), pushState(b, STATE_BRANCH)]);
     await pullState(a, STATE_BRANCH);
     await pullState(b, STATE_BRANCH);
     for (const root of [a, b]) {
       git(root, 'fetch', '-q', 'origin');
       expect(onBranch(root)).toEqual([
+        'runs/friction-themes.json',
         'runs/issues/from-a.json',
         'runs/issues/from-b.json',
         'runs/issues/shared.json',
         'runs/memory.json',
       ]);
+      const theme = read(root, 'runs/friction-themes.json').themes.search;
+      expect(theme.observationIds.sort()).toEqual(['one', 'two']);
+      expect(theme.sightings).toHaveLength(2);
       expect(read(root, 'runs/issues/from-a.json').id).toBe('from-a');
       expect(read(root, 'runs/issues/from-b.json').id).toBe('from-b');
       expect(

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createPr, type Gh } from '../github.js';
 import type { Runtime, Tool } from '../types.js';
 import { Workspace } from '../workspace.js';
+import { watchCi } from './ci.js';
 import { runPublisher } from './publish.js';
 
 let roots: string[] = [];
@@ -108,6 +109,29 @@ async function verifiedFixInGit(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('runPublisher', () => {
+  it('publishes an issue even with a verified fix and makes no PR calls when PRs are off', async () => {
+    const f = await fixture();
+    f.config.agents.github.pullRequests = 'off';
+    await f.workspace.saveFix({
+      version: 1,
+      id: 'fix',
+      issueId: f.issue.id,
+      status: 'verified',
+      runtime: 'fake',
+      repo: f.root,
+      worktree: f.root,
+      branch: 'fix',
+      startedAt: 'now',
+    });
+    const calls: string[][] = [];
+    const gh = fakeGh(calls);
+    const outcomes = await runPublisher(f.root, f.config, { gh, createRuntime });
+    expect(outcomes).toMatchObject([{ kind: 'issue' }]);
+    expect(calls.some((args) => args[0] === 'pr' || args.some((arg) => arg.includes('/pulls')))).toBe(false);
+    calls.length = 0;
+    expect(await watchCi(f.root, f.config, { gh })).toEqual({ problems: [] });
+    expect(calls).toEqual([]);
+  });
   it('refuses to publish a current-folder fix', async () => {
     const f = await fixture();
     const fix: FixProposal = {

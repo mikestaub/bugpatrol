@@ -1,12 +1,12 @@
 import { join } from 'node:path';
-import { ConfigError, type Endpoint, paths, type SessionSummary } from '@bugpatrol/core';
+import { ConfigError, type Endpoint, type Persona, paths, type SessionSummary } from '@bugpatrol/core';
 import { ApiDriver, AppStartupCrashError } from '@bugpatrol/drivers';
 import { withAppSession } from '../app-session.js';
 import { rankForExplorer } from '../coverage.js';
 import { noGuide, readGuide } from '../guide.js';
 import { explorerPrompt, explorerSystem } from '../prompts.js';
 import { AgentSession } from '../session.js';
-import { BLOCKED, explorerTools } from '../tools/explorer.js';
+import { BLOCKED, captureEvidence, explorerTools } from '../tools/explorer.js';
 import type { RoleOutcome, Runtime, Tool, ToolResult } from '../types.js';
 import { lessonsFor, Workspace } from '../workspace.js';
 import { reflectOnSession } from './reflect.js';
@@ -176,17 +176,24 @@ export async function exploreApp(
 export async function runExplorer(
   session: AgentSession,
   runtime: Runtime,
-  opts: { goal?: string; maxSteps?: number; deferEffects?: boolean } = {},
+  opts: { persona?: Persona; goal?: string; maxSteps?: number; deferEffects?: boolean } = {},
 ): Promise<RoleOutcome> {
   const config = session.config.agents.explorer;
+  const { persona } = opts;
+  session.workspace.persona = persona;
+  if (persona) session.driver?.enableVisibleOnly?.();
+  const maxSteps = persona
+    ? Math.min(persona.maxSteps, opts.maxSteps ?? persona.maxSteps)
+    : (opts.maxSteps ?? config.maxSteps);
   const current = await session.workspace.readSession(session.sessionId);
   await session.workspace.updateSession(session.sessionId, {
+    ...(persona && { persona: persona.name, personaGoal: persona.goal, personaSuccess: persona.success }),
     night: current?.night ?? session.sessionId,
     eligibility: 'quarantined',
   });
   const map = await session.workspace.readAppMap();
   const routines = await session.workspace.listRoutines();
-  const guide = await readGuide(session.root, session.config);
+  const guide = await readGuide(session.root, session.config, persona?.experience);
   if (guide.text === undefined) session.emit({ kind: 'setup', summary: noGuide(session.root, guide) });
   const api = session.driver instanceof ApiDriver ? session.driver : undefined;
   const ranked = api
@@ -214,20 +221,22 @@ export async function runExplorer(
     system: explorerSystem(
       session.config.app.platform,
       guide.text ?? '',
-      lessonsFor(await session.workspace.readMemory(), 'explorer'),
+      persona ? [] : lessonsFor(await session.workspace.readMemory(), 'explorer'),
       session.config.agents.checks,
       session.driver?.platformNote?.(),
+      persona,
     ),
     prompt: explorerPrompt({
-      goal: opts.goal,
+      goal: persona?.goal ?? opts.goal,
       screens: map?.screens ?? [],
       routines,
       placeholders: session.vars.names(),
-      maxSteps: opts.maxSteps ?? config.maxSteps,
-      endpoints,
+      maxSteps,
+      endpoints: persona ? undefined : endpoints,
     }),
     tools: explorerTools(session).map((tool) => stopOnCancellation(session, tool)),
-    maxSteps: opts.maxSteps ?? config.maxSteps,
+    maxSteps,
+    persona: !!persona,
     budgetUsd: config.budgetUsd,
     timeoutMs: config.timeoutMs,
   };
@@ -239,6 +248,10 @@ export async function runExplorer(
       session.recordFatalInfrastructure(
         `Explorer did not finish (${outcome.stop}): ${outcome.error ?? outcome.summary ?? 'blocked'}`,
       );
+    }
+    if (persona && !session.crash && !session.cancelled && !session.fatalInfrastructure) {
+      if (!api || !session.lastCapture) await session.capture(await session.observe(), 'final');
+      await session.workspace.updateSession(session.sessionId, { finalEvidence: captureEvidence(session) });
     }
     const candidates = await session.workspace.readCandidates(session.sessionId);
     const screens = (await session.workspace.readAppMap())?.screens ?? [];
@@ -256,7 +269,7 @@ export async function runExplorer(
     });
     session.emit({ kind: 'session-end', summary: outcome.summary ?? `Explorer stopped: ${outcome.stop}` });
     await session.idle(outcome.costUsd);
-    if (!session.fatalInfrastructure && !session.cancelled && session.observed && !session.crash) {
+    if (!persona && !session.fatalInfrastructure && !session.cancelled && session.observed && !session.crash) {
       const learned = await reflectOnSession(session.root, session.config, session.sessionId, {
         vars: session.vars,
         onLog: (message) => session.emit({ kind: 'error', summary: message }),

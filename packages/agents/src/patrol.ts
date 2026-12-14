@@ -9,7 +9,9 @@ import {
   type BugpatrolConfig,
   ConfigError,
   isSessionEligible,
+  loadPersonas,
   type PatrolRun,
+  type Persona,
 } from '@bugpatrol/core';
 import { ApiDriver, apiCredentials, type createDriver as makeDriver } from '@bugpatrol/drivers';
 
@@ -332,7 +334,22 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
         : await sourceCommit(root, config);
       // An old commit needs no new explore or judge. The work that is not done
       // yet (fixes, retests, publish, CI) still runs, so it never waits for a merge.
-      const fresh = deploy && 'pending' in deploy ? false : !commit || commit !== tested;
+      const scheduling = config.agents.explorer.personas;
+      const personas = scheduling ? await loadPersonas(root) : [];
+      if (scheduling && !personas.length) throw new ConfigError('Add a persona in .bugpatrol/personas/*.md');
+      const patrol = (await workspace.readAgents()).patrol;
+      const personaCommits = new Map(Object.entries(patrol?.personaCommits ?? {}));
+      const cursor = (patrol?.personaCursor ?? 0) % (personas.length || 1);
+      const due = (persona: Persona) =>
+        (options.force && cycle === 1) || !commit || personaCommits.get(persona.name) !== commit;
+      const scheduled =
+        scheduling?.mode === 'rotate'
+          ? [...personas.slice(cursor), ...personas.slice(0, cursor)].filter(due).slice(0, 1)
+          : personas.some(due)
+            ? personas
+            : [];
+      const fresh =
+        !(deploy && 'pending' in deploy) && (scheduling ? scheduled.length > 0 : !commit || commit !== tested);
       if (deploy && 'pending' in deploy) {
         options.onLog?.(
           `The deploy is not settled (${deploy.pending}): skipped explore and judge. ` +
@@ -352,55 +369,66 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
             await workspace.setAgentStatus(role, { state: 'off' });
           }
         }
-        const vars = new Vars(config.app.secrets);
         try {
           if (config.agents.explorer.enabled) {
-            const record = await workspace.startSession('explorer', commit, run.night);
-            const planned: PatrolRun['sessions'][number] = {
-              id: record.id,
-              status: 'not tested',
-              reason: 'Interrupted before completion',
-            };
-            run.sessions.push(planned);
-            await workspace.saveRun(run);
-            const result = await exploreApp(
-              { root, config, vars, emit: options.onLog, createDriver: options.createDriver },
-              record,
-              async (session) => {
-                activeSession = session;
-                const driver = session.driver;
-                await withSessionLogs(
-                  { config, root, vars, onLog: options.onLog, workspace, session: record },
-                  async () => {
-                    if (!interrupted && driver instanceof ApiDriver) {
-                      const sweep = await runSweep(
-                        session,
-                        sweepCases(driver.policy.contract, {
-                          credentials: apiCredentials(config.app.connect, (value) => value),
-                        }),
-                        config.agents.sweep,
-                      );
-                      options.onLog?.(
-                        `Sweep: ${sweep.requests} request(s), ${sweep.findings.length} finding(s), ${sweep.remaining} case(s) left for the next cycle.`,
-                      );
-                    }
-                    if (!interrupted)
-                      await runExplorer(session, runtime(config.agents.explorer.use), { deferEffects: true });
-                    else session.cancelled = true;
-                  },
-                );
-              },
-            );
-            activeSession = undefined;
-            planned.status = result.outcomeStatus!;
-            planned.reason = result.outcomeReason!;
-            await workspace.saveRun(run);
-            if (planned.status !== 'tested') {
-              problems.push(`Cycle ${cycle}: explorer ${record.id} ${planned.status}: ${planned.reason}`);
-              options.onLog?.(problems.at(-1)!);
+            const eligible: string[] = [];
+            let vars = new Vars(config.app.secrets);
+            for (const persona of scheduling ? scheduled : [undefined]) {
+              if (interrupted) break;
+              vars = new Vars(config.app.secrets);
+              const record = await workspace.startSession('explorer', commit, run.night);
+              if (persona)
+                await workspace.updateSession(record.id, {
+                  persona: persona.name,
+                  personaGoal: persona.goal,
+                  personaSuccess: persona.success,
+                });
+              const planned: PatrolRun['sessions'][number] = {
+                id: record.id,
+                status: 'not tested',
+                reason: 'Interrupted before completion',
+              };
+              run.sessions.push(planned);
+              await workspace.saveRun(run);
+              const result = await exploreApp(
+                { root, config, vars, emit: options.onLog, createDriver: options.createDriver },
+                record,
+                async (session) => {
+                  activeSession = session;
+                  session.workspace.persona = persona;
+                  const driver = session.driver;
+                  await withSessionLogs(
+                    { config, root, vars, onLog: options.onLog, workspace, session: record },
+                    async () => {
+                      if (!persona && !interrupted && driver instanceof ApiDriver) {
+                        const sweep = await runSweep(
+                          session,
+                          sweepCases(driver.policy.contract, {
+                            credentials: apiCredentials(config.app.connect, (value) => value),
+                          }),
+                          config.agents.sweep,
+                        );
+                        options.onLog?.(
+                          `Sweep: ${sweep.requests} request(s), ${sweep.findings.length} finding(s), ${sweep.remaining} case(s) left for the next cycle.`,
+                        );
+                      }
+                      if (!interrupted)
+                        await runExplorer(session, runtime(config.agents.explorer.use), {
+                          deferEffects: true,
+                          persona,
+                        });
+                      else session.cancelled = true;
+                    },
+                  );
+                },
+              );
+              activeSession = undefined;
+              planned.status = result.outcomeStatus!;
+              planned.reason = result.outcomeReason!;
+              await workspace.saveRun(run);
+              if (isSessionEligible(result)) eligible.push(result.id);
             }
-            if (config.agents.judge.enabled && isSessionEligible(result) && !interrupted) {
-              const explorerId = result.id;
+            if (config.agents.judge.enabled && eligible.length && !interrupted) {
               const record = await workspace.startSession('judge');
               const session = new AgentSession(root, config, vars, record.id, 'judge', undefined, options.onLog);
               activeSession = session;
@@ -412,7 +440,7 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
               const stale: { id: string; candidates: number }[] = [];
               for (const earlierSession of await workspace.listSessions(Infinity)) {
                 const { id, revision } = earlierSession;
-                if (id === explorerId || !isSessionEligible(earlierSession)) continue;
+                if (eligible.includes(id) || !isSessionEligible(earlierSession)) continue;
                 const waiting = (await pendingCandidates(session, [id])).length;
                 if (!waiting) continue;
                 // Two unknown revisions are not one revision: a dirty or untracked source has none.
@@ -427,7 +455,7 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
                 );
               unfinished(
                 'Judge',
-                await runJudge(session, runtime(config.agents.judge.use), { sessionIds: [explorerId, ...earlier] }),
+                await runJudge(session, runtime(config.agents.judge.use), { sessionIds: [...eligible, ...earlier] }),
               );
             }
           }
@@ -437,6 +465,24 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
           const problem = `Cycle ${cycle}: ${String(error)}`;
           problems.push(problem);
           options.onLog?.(problem);
+        }
+        for (const planned of run.sessions) {
+          const result = await workspace.readSession(planned.id);
+          planned.status = result?.outcomeStatus ?? planned.status;
+          planned.reason = result?.outcomeReason ?? planned.reason;
+          if (planned.status !== 'tested') {
+            problems.push(`Cycle ${cycle}: explorer ${planned.id} ${planned.status}: ${planned.reason}`);
+            options.onLog?.(problems.at(-1)!);
+          } else if (result?.persona && commit) {
+            personaCommits.set(result.persona, commit);
+          }
+        }
+        if (scheduling && run.sessions.length) {
+          const next = (personas.indexOf(scheduled[0]!) + 1) % personas.length;
+          await workspace.setPatrol({
+            personaCommits: Object.fromEntries(personaCommits),
+            ...(scheduling.mode === 'rotate' && { personaCursor: next }),
+          });
         }
       }
       if (options.once && !run.sessions.length)
@@ -502,7 +548,7 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
           options.onLog?.(problems.at(-1)!);
         }
       }
-      if (!interrupted && config.agents.github.enabled) {
+      if (!interrupted && config.agents.github.enabled && config.agents.github.pullRequests !== 'off') {
         const ci = await watchCi(root, config, {
           gh: options.gh,
           createRuntime: options.createRuntime,

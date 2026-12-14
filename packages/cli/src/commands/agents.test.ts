@@ -105,6 +105,7 @@ describe('patrol --once', () => {
   it.each([
     ['No sessions tested', ExitCode.Infrastructure],
     ['ses_1 not tested: no window', ExitCode.Infrastructure],
+    ['ses_1 partial: No judged task outcome or confirmed product failure', ExitCode.Infrastructure],
     ['ses_1 partial: driver disconnected', ExitCode.Infrastructure],
     ['sync failed: repository unavailable', ExitCode.Infrastructure],
     ['iss_1 was not published: lookup failed', ExitCode.Infrastructure],

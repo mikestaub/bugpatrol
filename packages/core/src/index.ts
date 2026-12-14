@@ -10,6 +10,7 @@ export * from './fingerprint.js';
 export * from './http.js';
 export * from './on-path.js';
 export * from './paths.js';
+export * from './personas.js';
 export * from './types/agents.js';
 export * from './types/appmodel.js';
 export * from './types/decision.js';

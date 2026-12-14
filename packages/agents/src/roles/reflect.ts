@@ -70,6 +70,7 @@ export async function reflectOnSession(
   if (!config.agents.memory.enabled) return 0;
   const workspace = new Workspace(root, config.profile);
   const session = (await workspace.listSessions(Infinity)).find((item) => item.id === sessionId);
+  if (session?.persona) return 0;
   const lines = troubleLog(await workspace.readEvents(sessionId), session?.summary);
   if (!lines.length) return 0;
   const memory = await workspace.readMemory();

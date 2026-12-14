@@ -22,6 +22,31 @@ afterEach(async () => {
 });
 
 describe('AgentReader', () => {
+  it('shows watched friction and judged persona reports on the overview', () => {
+    writeAgentFixture(root);
+    const reader = new AgentReader(root);
+    const id = reader.sessions()[0]!.id;
+    const runs = join(root, '.bugpatrol', 'runs');
+    const file = join(runs, 'sessions', id, 'session.json');
+    const report = {
+      outcome: 'not_met',
+      successJudged: true,
+      successCheckReason: 'No receipt',
+      wrong_turns: [],
+      recovery: 'None',
+      first_change: 'Show confirmation',
+    };
+    writeFileSync(
+      file,
+      JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), persona: 'Sam', personaReport: report }),
+    );
+    const theme = { id: 'receipt', title: 'No receipt', status: 'watch', decision: 'watch', observationIds: ['one'] };
+    writeFileSync(join(runs, 'friction-themes.json'), JSON.stringify({ version: 1, themes: { receipt: theme } }));
+    expect(reader.overview()).toMatchObject({
+      frictionThemes: [theme],
+      sessionReports: [{ sessionId: id, persona: 'Sam', ...report }],
+    });
+  });
   it('keeps crash diagnostics visible and quarantined candidates out of the waiting list', () => {
     writeAgentFixture(root);
     const reader = new AgentReader(root);

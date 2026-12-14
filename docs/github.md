@@ -25,7 +25,7 @@ The credentials must be able to push branches, and open PRs and issues, in the r
 agents:
   github:
     enabled: true
-    pullRequests: ready          # ready | draft
+    pullRequests: ready          # ready | draft | off
     issueMinSeverity: major      # a bug with no fix becomes an issue at this severity or worse
 ```
 
@@ -35,7 +35,7 @@ All the settings:
 | --- | --- | --- |
 | `enabled` | `false` | Turns publish and sync on |
 | `repo` | the repo of `app.source` | The repo, as `owner/name` |
-| `pullRequests` | `ready` | Open PRs as ready for review, or as drafts |
+| `pullRequests` | `ready` | Use `ready` or `draft` for PRs. With `off`, patrol syncs and publishes issues only and skips PR checks |
 | `issueMinSeverity` | `major` | The lowest severity that becomes a GitHub issue |
 | `labels` | `[bugpatrol]` | The labels on each PR and issue. The first label also finds them again for sync |
 | `assetsBranch` | `bugpatrol-assets` | The branch that holds the report images |

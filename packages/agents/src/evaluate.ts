@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   type Candidate,
   fingerprint,
+  fingerprintDecision,
   type Issue,
   isSessionEligible,
   paths,
@@ -229,7 +230,11 @@ async function dropDecided(session: AgentSession, screenId: string, entries: Ent
   const triage = await session.workspace.readTriage();
   const fresh: Entry[] = [];
   for (const entry of entries) {
-    const decided = triage.fingerprints[entryFingerprint(screenId, entry)];
+    const decided = fingerprintDecision(
+      triage.fingerprints,
+      entryFingerprint(screenId, entry),
+      session.workspace.persona?.name,
+    );
     if (!decided || entry.source === 'pixel-diff') {
       fresh.push(entry);
       continue;

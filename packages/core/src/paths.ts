@@ -47,7 +47,7 @@ const dir = (root: string) => join(root, layout(root).dir);
 const data = (root: string, ...parts: string[]) => join(dir(root), DATA_DIR, ...parts);
 
 /** Folder names in BUGPATROL_DIR that a profile cannot take. */
-const RESERVED = new Set([DATA_DIR, 'routines']);
+const RESERVED = new Set([DATA_DIR, 'routines', 'personas']);
 
 /**
  * The profile of a `--config` file: undefined for the default config, else
@@ -124,6 +124,8 @@ export const paths = {
   // Local, per profile (see profileOf): everything an agent records. Every
   // reader and writer of them passes the profile.
   /** What the judge already decided, by fingerprint, so a decided finding does not come back. */
+  friction: (root: string, profile?: string) => state(root, profile, 'friction.jsonl'),
+  frictionThemes: (root: string, profile?: string) => state(root, profile, 'friction-themes.json'),
   triage: (root: string, profile?: string) => state(root, profile, 'triage.json'),
   memory: (root: string, profile?: string) => state(root, profile, 'memory.json'),
   /** The sweep's coverage cells and its cursor, so the next run resumes where this one stopped. */
@@ -199,11 +201,12 @@ export const STATE_FILES: readonly { path: string; keys?: readonly string[] }[] 
   { path: `${DATA_DIR}/issues/*.json` },
   { path: `${DATA_DIR}/fixes/*.json` },
   { path: `${DATA_DIR}/triage.json` },
+  { path: `${DATA_DIR}/friction-themes.json` },
   { path: `${DATA_DIR}/memory.json` },
   { path: `${DATA_DIR}/coverage.json` },
   { path: `${DATA_DIR}/deploy.json` },
   /** The commit that the last full cycle tested. */
-  { path: `${DATA_DIR}/agents.json`, keys: ['patrol.commit'] },
+  { path: `${DATA_DIR}/agents.json`, keys: ['patrol.commit', 'patrol.personaCommits', 'patrol.personaCursor'] },
 ];
 
 /**

@@ -6,7 +6,7 @@ import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { type BugpatrolConfig, type FixProposal, fitLesson, type Issue, judgedRetests } from '@bugpatrol/core';
 import { commitFix } from './roles/fixer.js';
-import { dismissedFingerprints, Workspace } from './workspace.js';
+import { Workspace } from './workspace.js';
 
 export type Gh = (args: string[], opts?: { cwd?: string; input?: string; signal?: AbortSignal }) => Promise<string>;
 
@@ -125,26 +125,28 @@ export async function listFiled(gh: Gh, repo: string, config: BugpatrolConfig): 
   type GhIssue = { number: number; title: string };
   const [prs, issues] = await Promise.all(
     (['pr', 'issue'] as const).map(async (kind) =>
-      (
-        await Promise.all(
-          labels.map((label) =>
-            gh([
-              kind,
-              'list',
-              '--repo',
-              repo,
-              '--label',
-              label,
-              '--state',
-              kind === 'pr' ? 'all' : 'open',
-              '--limit',
-              '100',
-              '--json',
-              kind === 'pr' ? 'number,title,state,mergedAt,closedAt,files' : 'number,title',
-            ]),
-          ),
-        )
-      ).flatMap((out) => JSON.parse(out) as unknown[]),
+      kind === 'pr' && config.agents.github.pullRequests === 'off'
+        ? []
+        : (
+            await Promise.all(
+              labels.map((label) =>
+                gh([
+                  kind,
+                  'list',
+                  '--repo',
+                  repo,
+                  '--label',
+                  label,
+                  '--state',
+                  kind === 'pr' ? 'all' : 'open',
+                  '--limit',
+                  '100',
+                  '--json',
+                  kind === 'pr' ? 'number,title,state,mergedAt,closedAt,files' : 'number,title',
+                ]),
+              ),
+            )
+          ).flatMap((out) => JSON.parse(out) as unknown[]),
     ),
   );
   const lines = new Map<string, string>();
@@ -188,7 +190,7 @@ export async function syncGitHub(
       )
     ).flatMap((out) => JSON.parse(out) as unknown[]);
   const [prs, githubIssues] = await Promise.all([
-    list('pr', 'number,url,state,mergedAt,closedAt'),
+    config.agents.github.pullRequests === 'off' ? [] : list('pr', 'number,url,state,mergedAt,closedAt'),
     list('issue', 'number,url,state,stateReason,closedAt'),
   ]);
   type Pr = { number: number; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; mergedAt?: string; closedAt?: string };
@@ -257,7 +259,7 @@ export async function syncGitHub(
     const previousState = issue.github.state;
     const state = remote.state.toLowerCase() as NonNullable<Issue['github']>['state'];
     const stateReason = remote.stateReason?.toLowerCase() as NonNullable<Issue['github']>['stateReason'] | undefined;
-    const transition = issue.github.state !== state;
+    const transition = issue.github.state !== state || (state === 'closed' && issue.github.stateReason !== stateReason);
     const save = transition || stale(issue.github.checkedAt);
     issue.github.state = state;
     issue.github.stateReason = stateReason ?? null;
@@ -273,6 +275,7 @@ export async function syncGitHub(
       } else if (state === 'open' && previousState === 'closed') {
         issue.status = 'filed';
         issue.closedBy = undefined;
+        if (issue.themeId) await workspace.setThemeStatus(issue.themeId, 'filed');
       }
     }
     if (save) await workspace.saveIssue(issue);
@@ -280,29 +283,18 @@ export async function syncGitHub(
   return { changed: [...changed] };
 }
 
-/**
- * A team that closes an issue as not planned dismisses its fingerprints, so
- * the same failure does not come back as a new issue.
- */
 export async function dismissByGitHub(workspace: Workspace, issue: Issue, at: string): Promise<void> {
   const reason = 'Closed on GitHub as not planned.';
   issue.status = 'dismissed';
   issue.closedBy = { by: 'GitHub', reason, at };
-  await workspace.recordTriage(await dismissedFingerprints(workspace, issue, reason, at));
-  await workspace.upsertLessons([
-    {
-      role: 'judge',
-      source: 'human',
-      scope: issue.screenId,
-      text: fitLesson(`Not a bug: ${issue.title} — ${reason}`),
-    },
-  ]);
+  await workspace.recordHumanDismissal(issue, reason, at);
 }
 
 /** The hidden line in an issue body that holds the fingerprint, so a title change does not lose the issue. */
 export const fingerprintMarker = (fp: string) => `<!-- bugpatrol:fp=${fp} -->`;
 
 export type FoundIssue = {
+  causeHash?: string;
   number: number;
   url: string;
   state: 'open' | 'closed';
@@ -337,7 +329,9 @@ export async function findIssueByFingerprint(gh: Gh, repo: string, fp: string): 
   const hit = hits.filter((item) => item.body.includes(marker)).sort((a, b) => a.number - b.number)[0];
   if (!hit) return undefined;
   const state = hit.state.toLowerCase() as FoundIssue['state'];
-  if (state === 'open') return { number: hit.number, url: hit.url, state, stateReason: null };
+  const causeHash = hit.body.match(/<!-- bugpatrol:cause=([a-f0-9]+) -->/)?.[1];
+  const identity = causeHash ? { causeHash } : {};
+  if (state === 'open') return { ...identity, number: hit.number, url: hit.url, state, stateReason: null };
   const reason = await gh([
     'issue',
     'view',
@@ -350,6 +344,7 @@ export async function findIssueByFingerprint(gh: Gh, repo: string, fp: string): 
     '.stateReason',
   ]);
   return {
+    ...identity,
     number: hit.number,
     url: hit.url,
     state,

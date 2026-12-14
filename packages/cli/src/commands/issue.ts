@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { closeOnGitHub, dismissedFingerprints, Workspace } from '@bugpatrol/agents';
-import { type BugpatrolConfig, ConfigError, fitLesson, type Issue } from '@bugpatrol/core';
+import { closeOnGitHub, Workspace } from '@bugpatrol/agents';
+import { type BugpatrolConfig, ConfigError, type Issue } from '@bugpatrol/core';
 
 /**
  * `bugpatrol issue list | show <id> | dismiss <id> --reason "..." [--by name]
@@ -51,15 +51,7 @@ export async function runIssueCommand(
     const dismissed: Issue = { ...issue, status: 'dismissed', closedBy: { by, reason, at } };
     await workspace.saveIssue(dismissed);
     if (config) await closeOnGitHub(root, config, dismissed, undefined, log);
-    await workspace.recordTriage(await dismissedFingerprints(workspace, issue, reason, at));
-    await workspace.upsertLessons([
-      {
-        role: 'judge',
-        source: 'human',
-        scope: issue.screenId,
-        text: fitLesson(`Not a bug: ${issue.title} — ${reason}`),
-      },
-    ]);
+    await workspace.recordHumanDismissal(issue, reason, at);
     log(`Dismissed ${issue.id}: ${issue.title}`);
     return;
   }
@@ -88,6 +80,7 @@ export async function runIssueCommand(
 
   if (action === 'reopen') {
     await workspace.saveIssue({ ...issue, status: 'new', closedBy: undefined, publishSkipped: undefined });
+    if (issue.themeId) await workspace.setThemeStatus(issue.themeId, 'filed');
     log(`Reopened ${issue.id}. Its fingerprints stay in triage.json until the judge files it again.`);
     return;
   }

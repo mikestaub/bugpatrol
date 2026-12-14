@@ -180,6 +180,8 @@ export interface AccessibilityNode {
 }
 
 export interface Driver {
+  /** Limit persona actions to the visible UI for the rest of this session. */
+  enableVisibleOnly?(): void;
   /** Only a new report for this app, while the transport is healthy. */
   checkCrashReport?(): Promise<CrashReport | undefined>;
   onFatalInfrastructure?: (reason: string) => void;

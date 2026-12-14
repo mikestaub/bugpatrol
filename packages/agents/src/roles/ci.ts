@@ -100,7 +100,8 @@ export async function watchCi(
 ): Promise<{ problems: string[] }> {
   const problems: string[] = [];
   const settings = config.agents.github.ci;
-  if (!config.agents.github.enabled || !settings.enabled) return { problems };
+  if (!config.agents.github.enabled || config.agents.github.pullRequests === 'off' || !settings.enabled)
+    return { problems };
   const gh = deps.gh ?? defaultGh;
   const ready = await ghReady(gh, config, resolve(root, config.app.source));
   if (!ready.ok) {

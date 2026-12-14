@@ -1003,7 +1003,11 @@ function renderOverview() {
     renderConfidence(summary),
     el('div', { class: 'overview-grid' }, [
       renderAttention(data, summary),
-      el('div', { class: 'stack-gap' }, [data.live ? renderLive(data.live) : null, renderRecentSessions(data)]),
+      el('div', { class: 'stack-gap' }, [
+        data.live ? renderLive(data.live) : null,
+        renderPersonas(data),
+        renderRecentSessions(data),
+      ]),
     ]),
     renderSurfaceCoverage(data, summary),
     agents,
@@ -1218,6 +1222,44 @@ function screenCoverageBlock(data, summary, surface) {
   ]);
 }
 
+function renderPersonas(data) {
+  if (!data.frictionThemes?.length && !data.sessionReports?.length) return null;
+  return el('section', { class: 'card panel' }, [
+    title('Personas and friction'),
+    ...data.frictionThemes.map((theme) =>
+      el('div', { class: 'list-row' }, [
+        el('span', { class: 'badge info', text: theme.status ?? theme.decision }),
+        el('span', {
+          class: 'grow',
+          text: `${theme.title} · ${theme.consequence} (${(theme.sightings ?? theme.observationIds).length} observations)`,
+        }),
+      ]),
+    ),
+    ...data.sessionReports.slice(0, 6).map((report) =>
+      el('button', { class: 'list-row', onclick: () => openSession(report.sessionId) }, [
+        el('strong', { text: report.persona }),
+        el('span', {
+          class: 'grow',
+          text: `${report.goal} · ${report.outcome?.replaceAll('_', ' ') ?? 'No task report'} · ${report.status ?? 'running'}`,
+        }),
+      ]),
+    ),
+  ]);
+}
+
+function renderPersonaReport(session) {
+  const report = session.personaReport;
+  if (!report) return null;
+  return el('div', { class: 'stack' }, [
+    el('strong', { text: `${session.persona} · ${session.personaGoal} · ${report.outcome.replaceAll('_', ' ')}` }),
+    el('p', { text: `Success criteria · ${session.personaSuccess}` }),
+    el('p', { text: report.successJudged ? report.successCheckReason : 'Outcome unchecked' }),
+    ...report.wrong_turns.map((turn) => el('p', { text: `Expected ${turn.expectation} → ${turn.what_happened}` })),
+    el('p', { text: `Recovery · ${report.recovery}` }),
+    el('p', { text: `First change · ${report.first_change}` }),
+  ]);
+}
+
 function renderRecentSessions(data) {
   const next = data.patrol?.nextAt
     ? `Next patrol at ${new Date(data.patrol.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
@@ -1366,7 +1408,7 @@ function renderIssueDetail() {
   const capture = evidence.capture;
   const shots =
     capture?.kind === 'diagnostic'
-      ? [captureView(capture, 'Crash diagnostic')]
+      ? [captureView(capture, issue.kind === 'friction' ? 'Friction observations' : 'Crash diagnostic')]
       : capture?.kind === 'http'
         ? [
             el('figure', { class: 'http-evidence' }, [
@@ -1376,6 +1418,9 @@ function renderIssueDetail() {
           ]
         : [
             ['Screenshot', capture?.screenshot],
+            ...(issue.screenshots ?? [])
+              .filter((path) => path !== capture?.screenshot)
+              .map((path) => ['Observation', path]),
             ['Baseline', capture?.baseline],
             ['Diff', capture?.diff],
           ]
@@ -1781,6 +1826,7 @@ function renderActivity() {
 const CANDIDATE_STATES = {
   waiting: ['', 'Waits for the judge'],
   filed: ['fail', 'Filed as an issue'],
+  friction: ['info', 'Rerouted to friction'],
   dismissed: ['info', 'Dismissed'],
   unverified: ['warn', 'Not compared by a review'],
   ignored: ['info', 'Not sent to the judge'],
@@ -1803,6 +1849,7 @@ function renderSessionDetail(detail) {
       firstSentence(session.summary) || `${capital(session.role)} session`,
       `${capital(session.role)} · ${formatTime(session.startedAt)}`,
     ),
+    renderPersonaReport(session),
     session.outcomeStatus
       ? el('p', { text: `${session.outcomeStatus} (${session.eligibility}) · ${session.outcomeReason}` })
       : null,

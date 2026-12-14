@@ -1,4 +1,4 @@
-import type { AppMapScreen, Candidate, Issue, Lesson, Platform, Routine } from '@bugpatrol/core';
+import type { AppMapScreen, Candidate, Issue, Lesson, Persona, Platform, Routine } from '@bugpatrol/core';
 import { XVFB_PLATFORM_NOTE } from '@bugpatrol/drivers';
 import type { ExplorerTarget } from './coverage.js';
 
@@ -105,6 +105,7 @@ function explorerCommon(
   instructions: string,
   lessons: Lesson[] = [],
   platformNote?: string,
+  persona = false,
 ): string {
   return `HOW THE TOOLS WORK
 ${platform === 'api' ? API_TOOLS : platform === 'cli' ? TERMINAL_TOOLS : SCREEN_TOOLS}
@@ -121,7 +122,7 @@ RULES
 - Do not use the same failed action more than two times. Try another way, or report the problem.
 - Keep your notes short. Spend your steps on actions, not on long thoughts.
 
-${memoryPart('explorer')}${lessonPart(lessons)}APP GUIDE
+${persona ? '' : memoryPart('explorer') + lessonPart(lessons)}APP GUIDE
 ${instructions.trim() || '(No guide was given. Explore carefully and do not change any data.)'}`;
 }
 
@@ -197,7 +198,26 @@ export function explorerSystem(
   lessons: Lesson[] = [],
   checks: string[] = [],
   platformNote?: string,
+  persona?: Persona,
 ): string {
+  if (persona) {
+    const note =
+      platformNote ??
+      (platform === 'api' || platform === 'cli' ? 'Follow the app guide and use only the available tools.' : undefined);
+    return `Pursue one task as ${persona.name}, a ${persona.role} with ${persona.experience} experience.
+Background: ${persona.background}
+Goal: ${persona.goal}
+Use only what this person knows and what is visible. The app guide's safety rules always apply.
+Before each action, state what you expect to happen in expectation. Take one action per turn.
+After each action, look at the result and say whether it matched your expectation.
+Call report_friction whenever you hesitate, expect something else, guess wrong, retry or give up.
+Describe the consequence for the person in a sentence. Use report_bug for a product failure.
+Stop when the screen visibly shows success (${persona.success}), after ${persona.patience} failed attempts,
+or at ${persona.maxSteps} steps. Call finish_task with the outcome, wrong turns, recovery, and first change.
+Include any last friction in final_friction in that same call.
+
+${explorerCommon(platform, instructions, [], note, true)}`;
+  }
   const automatic = checks.length
     ? `record_screen also runs automatic checks (${checks.join(', ')}) and sends what they find to the QA lead.
 Do not report those findings again with report_bug. Report what the checks cannot see.
@@ -708,3 +728,20 @@ a QA lead confirmed it. Fix the cause, not the symptom.
 
 ${memoryPart('fixer')}${lessonPart(lessons)}`;
 }
+
+export const personaJudgeInstructions = `
+
+PERSONA REVIEW
+These rules take precedence over the general dismissal and memory rules. Never save lessons.
+Call review_persona_session for every listed session, even clean sessions. For every finish_task
+with final evidence, call judge_persona_outcome comparing the visible result to success. Do not
+invent a finish when none was supplied. A failed task can still be a valid test.
+Use list_candidates and compare causes, including closed issues. Supply a stable cause_key for
+each persona bug. Use issue_id for genuine duplicates across personas. Split different causes
+even when titles and fingerprints match. A human closure applies only to that cause.
+Use reroute_to_friction for misunderstanding intended behaviour, never dismiss it.
+Then call list_friction. Cluster eligible observations by meaning, reusing theme_id across nights.
+Call triage_friction_theme for each group. File at two personas, two nights or abandonment caused
+by that observation. Otherwise watch. Record new evidence even for not_planned themes.
+Dismiss only an agent malfunction with explicit evidence, one persona and confidence >= 0.85.
+Finish only after reviewing all sessions and triaging all observations.`;

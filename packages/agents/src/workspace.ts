@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { appendFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import {
   type AgentEvent,
   type AgentRole,
@@ -12,6 +12,9 @@ import {
   type CoverageFile,
   type DeployFile,
   type FixProposal,
+  type FrictionObservation,
+  type FrictionThemesFile,
+  fitLesson,
   type HttpExchange,
   type Issue,
   isSessionEligible,
@@ -21,6 +24,8 @@ import {
   layout,
   type MemoryFile,
   type PatrolRun,
+  type Persona,
+  type PersonaSessionReport,
   type PrReview,
   paths,
   type Routine,
@@ -95,6 +100,9 @@ export class Workspace {
     readonly profile?: string,
   ) {}
 
+  // This workspace belongs to one AgentSession. Replay and navigation share its restrictions.
+  persona?: Persona;
+
   private current<T extends Issue | Candidate>(record: T): T {
     return withCapture(record, layout(this.root).dir);
   }
@@ -111,7 +119,8 @@ export class Workspace {
       for (const lesson of lessons) {
         const text = lesson.text.trim();
         if (!text) continue;
-        const id = `les_${shortHash(`${lesson.role}:${text.toLowerCase().replace(/\s+/g, ' ')}`)}`;
+        const scope = lesson.scope?.startsWith('persona:') ? `${lesson.scope}:` : '';
+        const id = `les_${shortHash(`${scope}${lesson.role}:${text.toLowerCase().replace(/\s+/g, ' ')}`)}`;
         const previous = memory.lessons.find((item) => item.id === id);
         const next: Lesson = {
           ...lesson,
@@ -127,7 +136,7 @@ export class Workspace {
       }
       for (const role of ['explorer', 'judge', 'fixer'] as LessonRole[]) {
         const active = memory.lessons
-          .filter((item) => item.role === role && !item.retired)
+          .filter((item) => item.role === role && !item.retired && !item.scope?.startsWith('persona:'))
           .sort((a, b) => a.lastSeenAt.localeCompare(b.lastSeenAt));
         for (const lesson of active.slice(0, Math.max(0, active.length - 40))) {
           lesson.retired = { at: now, reason: 'Pruned: not seen recently' };
@@ -174,12 +183,17 @@ export class Workspace {
     }
   }
 
-  readAppMap(): Promise<AppMap | undefined> {
-    return readJson(paths.appMap(this.root, this.profile));
+  async readAppMap(): Promise<AppMap | undefined> {
+    if (this.persona?.experience === 'new') return undefined;
+    const map = await readJson<AppMap>(paths.appMap(this.root, this.profile));
+    if (map && this.persona?.experience === 'familiar') {
+      for (const screen of map.screens) if (screen.routineId !== 'enter-app') delete screen.routineId;
+    }
+    return map;
   }
 
   async writeAppMap(map: AppMap): Promise<void> {
-    await atomic(paths.appMap(this.root, this.profile), map);
+    if (!this.persona) await atomic(paths.appMap(this.root, this.profile), map);
   }
 
   /** The sweep's coverage cells and cursor. Absent before the first sweep. */
@@ -230,7 +244,7 @@ export class Workspace {
       lastCapture: screen.lastCapture ?? previous?.lastCapture,
     };
     const screens = [...(map?.screens ?? []).filter((item) => item.id !== screen.id), merged];
-    await atomic(paths.appMap(this.root, this.profile), {
+    await this.writeAppMap({
       version: 1,
       platform: map?.platform ?? merged.platform,
       screens,
@@ -240,13 +254,23 @@ export class Workspace {
     return merged;
   }
 
-  listRoutines(): Promise<Routine[]> {
+  private get entryOnly() {
+    return this.persona && this.persona.experience !== 'expert';
+  }
+
+  async listRoutines(): Promise<Routine[]> {
+    if (this.entryOnly) {
+      const entry = await this.readRoutine('enter-app');
+      return entry ? [entry] : [];
+    }
     return listJson(paths.routines(this.root, this.profile));
   }
-  readRoutine(id: string): Promise<Routine | undefined> {
+  async readRoutine(id: string): Promise<Routine | undefined> {
+    if (this.entryOnly && id !== 'enter-app') return undefined;
     return readJson(paths.routine(this.root, id, this.profile));
   }
-  saveRoutine(value: Routine): Promise<void> {
+  async saveRoutine(value: Routine): Promise<void> {
+    if (this.persona) return;
     return atomic(paths.routine(this.root, value.id, this.profile), value);
   }
   async listIssues(): Promise<Issue[]> {
@@ -398,6 +422,83 @@ export class Workspace {
     return file;
   }
 
+  async appendFriction(observation: FrictionObservation): Promise<void> {
+    const file = paths.friction(this.root, this.profile);
+    await mkdir(dirname(file), { recursive: true });
+    await appendFile(file, `${JSON.stringify(observation)}\n`);
+  }
+
+  // The append-only log records the initial quarantine. The session owns final eligibility.
+  async readFriction(sessionId?: string): Promise<FrictionObservation[]> {
+    let raw: string;
+    try {
+      raw = await readFile(paths.friction(this.root, this.profile), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+    const observations: FrictionObservation[] = [];
+    const eligible = new Map<string, boolean>();
+    for (const line of raw.split('\n')) {
+      if (!line) continue;
+      const observation = JSON.parse(line) as FrictionObservation;
+      const id = observation.sessionId;
+      if (sessionId && id !== sessionId) continue;
+      if (!eligible.has(id)) {
+        const record = await this.readSession(id);
+        eligible.set(id, !!record && record.profile === this.profile && isSessionEligible(record));
+      }
+      observation.eligibility = eligible.get(id) ? 'eligible' : 'quarantined';
+      observations.push(observation);
+    }
+    return observations;
+  }
+
+  async setThemeStatus(id: string, status: 'filed' | 'not_planned') {
+    const file = await this.readFrictionThemes();
+    const theme = file.themes[id];
+    if (theme) {
+      theme.status = status;
+      await this.writeFrictionThemes(file);
+    }
+  }
+
+  /** Human closures apply to the judged cause. Only ordinary issues teach a global lesson. */
+  async recordHumanDismissal(issue: Issue, reason: string, at: string) {
+    if (issue.kind === 'friction') {
+      if (issue.themeId) await this.setThemeStatus(issue.themeId, 'not_planned');
+      return;
+    }
+    if (issue.kind === 'bug' || issue.causeKey) return;
+    await this.recordTriage(await dismissedFingerprints(this, issue, reason, at));
+    await this.upsertLessons([
+      {
+        role: 'judge',
+        source: 'human',
+        scope: issue.screenId,
+        text: fitLesson(`Not a bug: ${issue.title} — ${reason}`),
+      },
+    ]);
+  }
+
+  async readFrictionThemes(): Promise<FrictionThemesFile> {
+    return (
+      (await readJson<FrictionThemesFile>(paths.frictionThemes(this.root, this.profile))) ?? { version: 1, themes: {} }
+    );
+  }
+
+  writeFrictionThemes(file: FrictionThemesFile): Promise<void> {
+    return atomic(paths.frictionThemes(this.root, this.profile), file);
+  }
+
+  async saveSessionReport(id: string, personaReport: PersonaSessionReport): Promise<void> {
+    await this.updateSession(id, { personaReport });
+  }
+
+  async readSessionReport(id: string): Promise<PersonaSessionReport | undefined> {
+    return (await this.readSession(id))?.personaReport;
+  }
+
   async appendCandidate(sessionId: string, candidate: Candidate): Promise<void> {
     const dir = paths.session(this.root, sessionId, this.profile);
     await mkdir(dir, { recursive: true });
@@ -440,6 +541,8 @@ export class Workspace {
       throw new Error(`Unknown session ${id}`);
     }
     const next = { ...current, ...patch, id: current.id };
+    if (next.personaReport?.final_friction)
+      next.personaReport.final_friction.eligibility = isSessionEligible(next) ? 'eligible' : 'quarantined';
     await atomic(file, next);
     return next;
   }
@@ -549,7 +652,7 @@ export class Workspace {
 
 export function lessonsFor(memory: MemoryFile, role: LessonRole, limit = 15): Lesson[] {
   return memory.lessons
-    .filter((lesson) => lesson.role === role && !lesson.retired)
+    .filter((lesson) => lesson.role === role && !lesson.retired && !lesson.scope?.startsWith('persona:'))
     .sort(
       (a, b) =>
         Number(b.source === 'human') - Number(a.source === 'human') ||
