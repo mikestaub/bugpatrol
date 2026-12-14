@@ -96,6 +96,9 @@ export function createDriver(
   }
   if (platform === 'desktop') {
     if (!connect.cua) throw new ConfigError('Desktop driver requires app.connect.cua.launch');
+    const strategy = connect.cua.environment;
+    if (typeof strategy === 'object' && strategy.kind === 'lume-vm' && environment?.name !== 'lume-vm')
+      throw new ConfigError('Lume desktop requires a provisioned VM');
     const guest =
       resolveDeclared ??
       ((text: string) => {
@@ -107,8 +110,10 @@ export function createDriver(
         ...connect.cua,
         command: vars(connect.cua.command),
         windowManager: vars(connect.cua.windowManager),
-        launch: guest(connect.cua.launch),
+        launch: connect.cua.launch ? guest(connect.cua.launch) : undefined,
+        bundleId: environment?.bundleId ?? (connect.cua.bundleId ? guest(connect.cua.bundleId) : undefined),
         args: connect.cua.args.map((arg) => arg.split(PRIVATE_DIR).map(guest).join(PRIVATE_DIR)),
+        windowTitlePattern: connect.cua.windowTitlePattern ? guest(connect.cua.windowTitlePattern) : undefined,
         windowTitle: connect.cua.windowTitle ? guest(connect.cua.windowTitle) : undefined,
         viewport: config.viewports[0]!,
         redact,

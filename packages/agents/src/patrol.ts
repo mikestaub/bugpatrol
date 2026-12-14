@@ -281,7 +281,9 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
       }
       const firstProblem = problems.length;
       const id = randomUUID();
+      const strategy = config.app.connect.cua?.environment;
       const run: PatrolRun = {
+        ...(typeof strategy === 'object' && strategy.kind === 'lume-vm' && { guestNetwork: strategy.network }),
         id,
         night: options.night ?? id,
         startedAt: new Date().toISOString(),

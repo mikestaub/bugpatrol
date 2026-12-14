@@ -7,7 +7,14 @@ import type {
   SessionSignal,
 } from '@bugpatrol/core';
 import { type SessionSummary, shortHash } from '@bugpatrol/core';
-import { type CrashReport, type Driver, type DriverAction, type Observation, windowLost } from '@bugpatrol/drivers';
+import {
+  type CrashReport,
+  type Driver,
+  type DriverAction,
+  type Observation,
+  WindowLostError,
+  windowLost,
+} from '@bugpatrol/drivers';
 import type { ScreenSnapshot } from '@bugpatrol/invariants';
 import { terminalRecord } from './evidence.js';
 import type { EventSink } from './types.js';
@@ -129,7 +136,8 @@ export class AgentSession {
     } catch (error) {
       if (!this.fatalInfrastructure && windowLost(error)) {
         try {
-          const report = await this.driver?.checkCrashReport?.();
+          const report =
+            (error instanceof WindowLostError && error.report) || (await this.driver?.checkCrashReport?.());
           if (report) await this.recordCrash(report);
         } catch (lookup) {
           this.recordFatalInfrastructure(String(lookup));

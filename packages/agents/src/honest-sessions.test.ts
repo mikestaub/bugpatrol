@@ -140,9 +140,11 @@ it('quarantines a disconnect despite a normal finish and isolates a retry in the
 it.each(['settle', 'observe', 'connect'] as const)(
   'keeps a confirmed crash at %s as diagnostic evidence',
   async (method) => {
-    driver.checkCrashReport = async () => report;
+    if (method === 'settle') driver.checkCrashReport = async () => report;
     const loseWindow = async (): Promise<never> => {
-      throw method === 'connect' ? new AppStartupCrashError(report) : new WindowLostError('Window lost');
+      throw method === 'connect'
+        ? new AppStartupCrashError(report)
+        : new WindowLostError('Window lost', method === 'observe' ? report : undefined);
     };
     if (method === 'connect') driver.connect = loseWindow;
     const result = await once(async (task) => {

@@ -51,6 +51,7 @@ export type Observation = {
   /** The logical size of the screen the element boxes are in. */
   viewport: { width: number; height: number; scale: number };
   elements: UiElement[];
+  degradedReason?: string;
   /**
    * Web and Electron: visible text rendered in the viewport, including plain
    * copy outside interactive elements, redacted by the driver.
@@ -130,7 +131,14 @@ export class AppStartupCrashError extends Error {
   }
 }
 
-export class WindowLostError extends Error {}
+export class WindowLostError extends Error {
+  constructor(
+    message?: string,
+    readonly report?: CrashReport,
+  ) {
+    super(message);
+  }
+}
 
 /** Adapters can signal a lost window explicitly or forward a native window error. */
 export function windowLost(error: unknown): boolean {
@@ -150,6 +158,7 @@ export type ActResult = {
   captures?: Record<string, string>;
   /** Set when a locator failed and the driver fell back to the point. */
   degraded?: boolean;
+  accessibilityOnly?: boolean;
   error?: string;
   /** The step to record for replay, with a stable locator in place of the ref. */
   step?: RoutineStep;

@@ -22,16 +22,20 @@ const output = async (command: string, args: string[]) => {
  * Finds which of `platforms` this machine can run. It looks for what is
  * running already: Bugpatrol never starts an emulator or a simulator.
  */
-export async function detectCapabilities(config: BugpatrolConfig, platforms: Platform[]): Promise<Capabilities> {
+export async function detectCapabilities(
+  config: BugpatrolConfig,
+  platforms: Platform[],
+  root = process.cwd(),
+): Promise<Capabilities> {
   const found: Capabilities = {};
   for (const platform of new Set(platforms)) {
-    const missing = await missingFor(config, platform);
+    const missing = await missingFor(config, platform, root);
     if (missing) found[platform] = missing;
   }
   return found;
 }
 
-async function missingFor(config: BugpatrolConfig, platform: Platform): Promise<string | undefined> {
+async function missingFor(config: BugpatrolConfig, platform: Platform, root: string): Promise<string | undefined> {
   const linux = process.platform === 'linux';
   const env = process.env;
   switch (platform) {
@@ -40,7 +44,7 @@ async function missingFor(config: BugpatrolConfig, platform: Platform): Promise<
       if (!linux || env.DISPLAY || env.WAYLAND_DISPLAY || onPath('Xvfb')) return;
       return 'The Electron app needs a display, and this machine has no display and no Xvfb.';
     case 'desktop':
-      return createEnvironment(config).prerequisites();
+      return createEnvironment(config, { root }).prerequisites();
     case 'ios': {
       if (process.platform !== 'darwin')
         return `iOS needs macOS and a booted simulator, and this machine runs ${process.platform}.`;

@@ -120,7 +120,15 @@ export async function runChecks(
       fatal: true,
     });
   if (config.app.platform === 'desktop') {
-    const { desktop } = await detectCapabilities(config, ['desktop']);
+    const { desktop } = await detectCapabilities(config, ['desktop'], root);
+    const strategy = config.app.connect.cua?.environment;
+    if (typeof strategy === 'object' && strategy.kind === 'lume-vm' && strategy.network === 'open')
+      checks.push({
+        name: 'desktop:network',
+        ok: false,
+        fatal: false,
+        detail: 'WARNING: Lume guest network is open. Egress containment is disabled.',
+      });
     checks.push({ name: 'desktop', ok: !desktop, detail: desktop ?? 'Desktop prerequisites available', fatal: true });
   }
   // The pinned image and the AppModel belong to the deterministic web gate

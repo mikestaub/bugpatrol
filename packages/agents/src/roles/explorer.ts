@@ -1,4 +1,5 @@
-import { ConfigError, type Endpoint, type SessionSummary } from '@bugpatrol/core';
+import { join } from 'node:path';
+import { ConfigError, type Endpoint, paths, type SessionSummary } from '@bugpatrol/core';
 import { ApiDriver, AppStartupCrashError } from '@bugpatrol/drivers';
 import { withAppSession } from '../app-session.js';
 import { rankForExplorer } from '../coverage.js';
@@ -7,7 +8,7 @@ import { explorerPrompt, explorerSystem } from '../prompts.js';
 import { AgentSession } from '../session.js';
 import { BLOCKED, explorerTools } from '../tools/explorer.js';
 import type { RoleOutcome, Runtime, Tool, ToolResult } from '../types.js';
-import { lessonsFor } from '../workspace.js';
+import { lessonsFor, Workspace } from '../workspace.js';
 import { reflectOnSession } from './reflect.js';
 
 /** How many endpoints an api explorer gets to test first in one run. */
@@ -139,8 +140,12 @@ export async function exploreApp(
   const makeSession = (driver?: AgentSession['driver']) =>
     new AgentSession(root, config, vars, record.id, 'explorer', driver, emit);
   try {
+    const strategy = config.app.connect.cua?.environment;
+    if (typeof strategy === 'object' && strategy.kind === 'lume-vm')
+      await new Workspace(root, config.profile).updateSession(record.id, { guestNetwork: strategy.network });
     await withAppSession(
       {
+        diagnosticsDir: join(paths.session(root, record.id, config.profile), 'logs'),
         ...options,
         onInterrupt: () => {
           if (active) active.cancelled = true;

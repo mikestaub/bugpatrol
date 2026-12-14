@@ -7,8 +7,10 @@ import type { Driver, Environment, EnvironmentRunStep } from '@bugpatrol/drivers
 import { afterEach, expect, it, vi } from 'vitest';
 import { withAppSession } from './app-session.js';
 import { startApp } from './lifecycle.js';
+import { exploreApp } from './roles/explorer.js';
 import { reviewPullRequest } from './roles/review.js';
 import { Vars } from './vars.js';
+import { Workspace } from './workspace.js';
 
 const roots: string[] = [];
 async function project() {
@@ -42,6 +44,7 @@ function fixture(fail?: string) {
   });
   const environment: Environment = {
     name: 'fixture',
+    platform: 'linux',
     prerequisites: async () => undefined,
     platformNote: () => 'Test desktop',
     provision: () => stage('provision'),
@@ -73,6 +76,35 @@ it('keeps the environment through teardown and passes only setup captures to aft
   const { session, events } = fixture();
   await session();
   expect(events).toEqual(['provision', 'setup', 'afterSetup', 'connect', 'explore', 'close', 'teardown', 'dispose']);
+});
+
+it('records an open guest network and collects logs before disposal even on connection failure', async () => {
+  const { options, events } = fixture('connect');
+  const root = await project();
+  const config = parseConfig({
+    version: 1,
+    app: {
+      platform: 'desktop',
+      setup: options.config.app.setup,
+      connect: {
+        cua: {
+          bundleId: 'org.example.Editor',
+          environment: { kind: 'lume-vm', baseImage: 'qa-base', network: 'open' },
+        },
+      },
+    },
+  });
+  const workspace = new Workspace(root);
+  const record = await workspace.startSession('explorer');
+  const emit = vi.fn();
+  options.environment.collectDiagnostics = async (dir) => {
+    expect(dir).toContain(record.id);
+    events.push('diagnostics');
+  };
+  const result = await exploreApp({ ...options, root, config, emit }, record, vi.fn());
+  expect(result).toMatchObject({ guestNetwork: 'open', outcomeStatus: 'not tested' });
+  expect(emit).toHaveBeenCalledWith(expect.stringContaining('network is open'));
+  expect(events.slice(-2)).toEqual(['diagnostics', 'dispose']);
 });
 
 it.each(['provision', 'setup', 'afterSetup', 'connect', 'explore', 'close', 'teardown'])(

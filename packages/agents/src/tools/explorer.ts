@@ -146,11 +146,17 @@ function exchangeText(exchange: HttpExchange, contract?: Contract): string {
 }
 
 function observationText(observation: Observation, contract?: Contract): string {
+  const elements = observation.elements;
+  const degraded =
+    observation.degradedReason ??
+    (observation.capture.kind === 'image' && !observation.terminal && !elements.length
+      ? 'empty element list'
+      : undefined);
   const windows =
     observation.windows
       ?.map((window) => `${window.active ? '*' : ' '} ${window.title} (${window.location})`)
       .join('; ') ?? '(none)';
-  return [
+  const header = [
     `Location: ${observation.location}`,
     `Windows: ${windows}`,
     ...errorLines(observation),
@@ -163,11 +169,14 @@ function observationText(observation: Observation, contract?: Contract): string 
         ]
       : []),
     ...(observation.terminal ? terminalLines(observation.terminal) : []),
-    'Elements:',
-    ...observation.elements.slice(0, 117).map(elementLine),
-  ]
-    .slice(0, 130)
-    .join('\n');
+  ];
+  if (degraded) header.push(`Degraded observation: ${degraded}`);
+  const available = 130 - header.length - 1;
+  const truncated = elements.length > Math.min(117, available);
+  const cap = Math.min(117, available - Number(truncated));
+  const ordered = truncated ? elements.toSorted((a, b) => Number(b.interactive) - Number(a.interactive)) : elements;
+  if (truncated) header.push(`Truncated: showing ${cap} of ${elements.length} elements, interactive first.`);
+  return [...header, 'Elements:', ...ordered.slice(0, cap).map(elementLine)].join('\n');
 }
 
 function terminalLines(terminal: NonNullable<Observation['terminal']>): string[] {
@@ -364,7 +373,11 @@ async function act(session: AgentSession, action: DriverAction, recorded?: Routi
   if (version !== session.driver!.controlVersion)
     return failed(session, 'Human takeover interrupted this action. Look again; start a new routine.', summary);
   if (recorded ?? result.step)
-    session.recordStep({ ...(recorded ?? result.step)!, at: locationKey(session.lastObservation!) });
+    session.recordStep({
+      ...(recorded ?? result.step)!,
+      ...(result.accessibilityOnly && { accessibilityOnly: true }),
+      at: locationKey(session.lastObservation!),
+    });
   await arriveAtKnownScreen(session, before);
   if (replacement) viewed.content.unshift({ type: 'text', text: replacement.message });
   if (!settled.stable)
@@ -1253,6 +1266,7 @@ export function explorerTools(
           return failed(session, 'Human takeover interrupted typing. Look again; start a new routine.', summary);
         session.recordStep({
           kind: 'type',
+          ...(result.accessibilityOnly && { accessibilityOnly: true }),
           target: result.step?.kind === 'type' ? result.step.target : undefined,
           value: session.vars.redact(value) as string,
           submit,

@@ -121,6 +121,7 @@ export type RoutineStep = (
   /** CLI: one step of a program that stays open across steps, such as a full screen terminal UI. */
   | ({ kind: 'session' } & SessionOp)
 ) & {
+  accessibilityOnly?: boolean;
   at?: string;
   /** Exact checks on the result of this step. A routine replay fails at the first step whose checks fail. */
   assert?: Assertion[];
@@ -846,6 +847,7 @@ export type AgentsFile = {
 export type SessionOutcome = 'tested' | 'partial' | 'not tested';
 
 export type PatrolRun = {
+  guestNetwork?: 'open' | 'nat-blocked';
   id: string;
   night: string;
   startedAt: string;
@@ -864,6 +866,7 @@ export function isSessionEligible(session: SessionSummary): boolean {
 }
 
 export type SessionSummary = {
+  guestNetwork?: 'open' | 'nat-blocked';
   eligibility?: 'eligible' | 'quarantined';
   night?: string;
   outcomeStatus?: SessionOutcome;

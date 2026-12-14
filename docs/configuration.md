@@ -134,6 +134,8 @@ Host setup and teardown withhold Bugpatrol's model provider keys, `GH_TOKEN` and
 
 ### Desktop environments
 
+For a disposable macOS clone, see [macOS desktops with Lume](macos-desktop.md) for the base image, SSH pins and network policy.
+
 `app.connect.cua.environment` defaults to `xvfb`. The object form `{ kind: xvfb }` selects the same Linux desktop. It has its own display, session bus, home and temporary directory. It shares the host filesystem and user account. Run `bugpatrol doctor` to check prerequisites.
 
 ```yaml

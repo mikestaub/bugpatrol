@@ -1,0 +1,252 @@
+{
+  "app_name": "Probe",
+  "element_count": 13,
+  "elements": [
+    {
+      "actions": ["AXRaise"],
+      "depth": 0,
+      "element_index": 0,
+      "element_token": "s00000001:0",
+      "frame": {
+        "h": 450.0,
+        "w": 900.0,
+        "x": 414.0,
+        "y": 350.0
+      },
+      "label": "Folder Probe",
+      "role": "AXWindow",
+      "subrole": "AXStandardWindow",
+      "title": "Folder Probe"
+    },
+    {
+      "actions": ["AXShowMenu", "AXConfirm"],
+      "depth": 1,
+      "description": "Name",
+      "element_index": 1,
+      "element_token": "s00000001:1",
+      "enabled": true,
+      "frame": {
+        "h": 24.0,
+        "w": 328.0,
+        "x": 700.0,
+        "y": 542.0
+      },
+      "label": "Name",
+      "parent_index": 0,
+      "placeholder": "Name",
+      "role": "AXTextField",
+      "value": "Name"
+    },
+    {
+      "actions": ["AXPress"],
+      "depth": 1,
+      "description": "Choose folder",
+      "element_index": 2,
+      "element_token": "s00000001:2",
+      "enabled": true,
+      "frame": {
+        "h": 24.0,
+        "w": 109.0,
+        "x": 809.5,
+        "y": 595.0
+      },
+      "label": "Choose folder",
+      "parent_index": 0,
+      "role": "AXButton"
+    },
+    {
+      "actions": ["AXPress"],
+      "depth": 1,
+      "element_index": 3,
+      "element_token": "s00000001:3",
+      "enabled": true,
+      "frame": {
+        "h": 16.0,
+        "w": 16.0,
+        "x": 422.0,
+        "y": 358.0
+      },
+      "parent_index": 0,
+      "role": "AXButton",
+      "subrole": "AXCloseButton"
+    },
+    {
+      "actions": ["AXPress", "AXShowMenu"],
+      "depth": 1,
+      "element_index": 4,
+      "element_token": "s00000001:4",
+      "enabled": true,
+      "frame": {
+        "h": 16.0,
+        "w": 16.0,
+        "x": 468.0,
+        "y": 358.0
+      },
+      "parent_index": 0,
+      "role": "AXButton",
+      "subrole": "AXZoomButton"
+    },
+    {
+      "actions": ["AXPress"],
+      "depth": 1,
+      "element_index": 5,
+      "element_token": "s00000001:5",
+      "enabled": true,
+      "frame": {
+        "h": 16.0,
+        "w": 16.0,
+        "x": 445.0,
+        "y": 358.0
+      },
+      "parent_index": 0,
+      "role": "AXButton",
+      "subrole": "AXMinimizeButton"
+    },
+    {
+      "actions": ["AXCancel"],
+      "depth": 0,
+      "element_index": 6,
+      "element_token": "s00000001:6",
+      "enabled": true,
+      "frame": {
+        "h": 33.0,
+        "w": 1728.0,
+        "x": 0.0,
+        "y": 0.0
+      },
+      "role": "AXMenuBar",
+      "selected": false
+    },
+    {
+      "actions": ["AXCancel", "AXPress", "AXPick"],
+      "depth": 1,
+      "element_index": 7,
+      "element_token": "s00000001:7",
+      "enabled": true,
+      "label": "Apple",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false,
+      "title": "Apple"
+    },
+    {
+      "actions": ["AXCancel", "AXPress", "AXPick"],
+      "depth": 1,
+      "element_index": 8,
+      "element_token": "s00000001:8",
+      "enabled": true,
+      "label": "Probe",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false,
+      "title": "Probe"
+    },
+    {
+      "actions": ["AXCancel", "AXPress", "AXPick"],
+      "depth": 1,
+      "element_index": 9,
+      "element_token": "s00000001:9",
+      "enabled": true,
+      "label": "Edit",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false,
+      "title": "Edit"
+    },
+    {
+      "actions": ["AXCancel", "AXPress", "AXPick"],
+      "depth": 1,
+      "element_index": 10,
+      "element_token": "s00000001:10",
+      "enabled": true,
+      "label": "View",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false,
+      "title": "View"
+    },
+    {
+      "actions": ["AXCancel", "AXPress", "AXPick"],
+      "depth": 1,
+      "element_index": 11,
+      "element_token": "s00000001:11",
+      "enabled": true,
+      "label": "Window",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false,
+      "title": "Window"
+    },
+    {
+      "actions": ["AXCancel", "AXPress", "AXPick"],
+      "depth": 1,
+      "element_index": 12,
+      "element_token": "s00000001:12",
+      "enabled": true,
+      "label": "Help",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false,
+      "title": "Help"
+    }
+  ],
+  "elements_complete": false,
+  "observations": [
+    {
+      "depth": 1,
+      "frame": {
+        "h": 16.0,
+        "w": 38.5,
+        "x": 844.75,
+        "y": 570.924560546875
+      },
+      "label": "Empty",
+      "parent_index": 0,
+      "role": "AXStaticText",
+      "value": "Empty"
+    },
+    {
+      "depth": 1,
+      "frame": {
+        "h": 16.0,
+        "w": 38.0,
+        "x": 845.0,
+        "y": 623.817626953125
+      },
+      "label": "Ready",
+      "parent_index": 0,
+      "role": "AXStaticText",
+      "value": "Ready"
+    },
+    {
+      "depth": 1,
+      "frame": {
+        "h": 16.0,
+        "w": 87.0,
+        "x": 496.0,
+        "y": 358.0
+      },
+      "label": "Folder Probe",
+      "parent_index": 0,
+      "role": "AXStaticText",
+      "value": "Folder Probe"
+    }
+  ],
+  "pid": 34809,
+  "returned_element_count": 13,
+  "screenshot_error": {
+    "code": "px_capture_unavailable",
+    "reason": "direct_capture_consent_required: screen capture skipped. macOS has not yet asked whether CuaDriver.app may capture the screen directly, and the first capture would show that system alert over the user's window and take their keyboard focus. Ask the user to run `cua-driver permissions grant` and choose Allow once; captures then work. The accessibility tree is unaffected. Set CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT=1 on the daemon to capture anyway on a machine where nobody is at the screen.",
+    "suggestion": "re-snapshot the window after capture permission/state recovers",
+    "window_id": 14795
+  },
+  "screenshot_frame_valid": false,
+  "snapshot_id": "s00000001",
+  "timeout_ms": 1000,
+  "total_element_count": 13,
+  "tree_format": "elements",
+  "truncated": false,
+  "ui_tree_revision": 1797214487063286,
+  "window_id": 14795,
+  "window_title": "Folder Probe"
+}

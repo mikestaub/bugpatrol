@@ -861,3 +861,31 @@ draw();
     }
   });
 });
+
+it('puts degradation and truncation before desktop elements and keeps late interactive controls', async () => {
+  const elements = Array.from({ length: 120 }, (_, i) => ({
+    ref: `e${i}`,
+    role: i === 119 ? 'button' : 'text',
+    name: `Item ${i}`,
+    interactive: i === 119,
+    enabled: true,
+    box: { x: 0, y: 0, width: 10, height: 10 },
+  }));
+  const driver = new FakeDriver({ home: { elements } }, 'home', 'desktop');
+  const session = new AgentSession(
+    root,
+    parseConfig({ version: 1, app: { platform: 'desktop', connect: { cua: { launch: 'example' } } } }),
+    new Vars(),
+    (await new Workspace(root).startSession('explorer')).id,
+    'explorer',
+    driver,
+  );
+  const look = explorerTools(session).find((tool) => tool.name === 'look')!;
+  const read = async () =>
+    (await look.run({})).content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
+  const text = await read();
+  expect(text).toMatch(/Truncated: showing 117 of 120.*\nElements:\n\[e119\]/);
+  expect(text).not.toContain('[e116]');
+  elements.length = 0;
+  expect(await read()).toMatch(/Degraded observation: empty element list/);
+});

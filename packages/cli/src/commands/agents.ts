@@ -202,7 +202,7 @@ export async function runAgentCommand(
   const flags = parseAgentFlags(command, args);
   if (['explore', 'patrol', 'replay'].includes(command)) {
     const { platform } = config.app;
-    const missing = (await detectCapabilities(config, [platform]))[platform];
+    const missing = (await detectCapabilities(config, [platform], root))[platform];
     if (missing) throw new InfrastructureError(missing);
   }
   preflight(command, config);

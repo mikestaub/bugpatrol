@@ -6,6 +6,7 @@ export * from './cua/driver.js';
 export * from './dom.js';
 export * from './electron.js';
 export * from './environment/factory.js';
+export * from './environment/lume-vm.js';
 export * from './environment/types.js';
 export * from './environment/xvfb.js';
 export * from './factory.js';

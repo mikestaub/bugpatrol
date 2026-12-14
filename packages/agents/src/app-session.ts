@@ -11,6 +11,7 @@ interface SessionOptions {
   source?: string;
   emit?: (message: string) => void;
   environment?: Environment;
+  diagnosticsDir?: string;
   createDriver?: typeof createDriver;
   onInterrupt?: () => void;
 }
@@ -19,7 +20,10 @@ interface SessionOptions {
 export async function withAppSession<T>(options: SessionOptions, run: (driver: Driver) => Promise<T>): Promise<T> {
   const { config, root, vars, source, emit } = options;
   const environment =
-    options.environment ?? (config.app.platform === 'desktop' ? createEnvironment(config, { root }) : undefined);
+    options.environment ??
+    (config.app.platform === 'desktop'
+      ? createEnvironment(config, { root, diagnosticsDir: options.diagnosticsDir })
+      : undefined);
   const controller = new AbortController();
   const { signal } = controller;
   let driver: Driver | undefined;
@@ -35,6 +39,9 @@ export async function withAppSession<T>(options: SessionOptions, run: (driver: D
     signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
   );
   try {
+    const strategy = config.app.connect.cua?.environment;
+    if (typeof strategy === 'object' && strategy.kind === 'lume-vm' && strategy.network === 'open')
+      emit?.('WARNING: Lume guest network is open. Egress containment is disabled.');
     await Promise.race([environment?.provision(), interrupted]);
     signal.throwIfAborted();
     const app = await startApp(config.app, { root, vars, source, emit, profile: config.profile, environment, signal });
@@ -64,7 +71,11 @@ export async function withAppSession<T>(options: SessionOptions, run: (driver: D
     }
   } finally {
     try {
-      await environment?.dispose();
+      try {
+        if (options.diagnosticsDir) await options.environment?.collectDiagnostics?.(options.diagnosticsDir);
+      } finally {
+        await environment?.dispose();
+      }
     } finally {
       process.off('SIGINT', interrupt);
       process.off('SIGTERM', interrupt);

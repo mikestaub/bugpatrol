@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { type AppConfig, InfrastructureError, onPath } from '@bugpatrol/core';
 import { accessibilityPrograms, createIsolatedDisplay, isolatedTransport } from '../cua/isolation.js';
+import { runStep } from './run-step.js';
 import type { Environment, EnvironmentRunResult, EnvironmentRunStep, EnvironmentTransportOptions } from './types.js';
 
 export const XVFB_PLATFORM_NOTE =
@@ -22,6 +23,7 @@ function killGroup(child: ChildProcess) {
 /** Keep the private display and session bus alive from setup through teardown. */
 export class XvfbEnvironment implements Environment {
   readonly name = 'xvfb';
+  readonly platform = 'linux';
   private directory?: string;
   private display?: ChildProcess;
   private env?: Record<string, string>;
@@ -122,52 +124,8 @@ export class XvfbEnvironment implements Environment {
       env: { ...env, ...Object.fromEntries(Object.entries(step.env).map(([key, value]) => [key, expand(value)])) },
     });
     this.commands.add(child);
-    return new Promise((done, reject) => {
-      let stdout = '',
-        stderr = '';
-      const readyWhen = step.readyWhen ? new RegExp(step.readyWhen) : undefined;
-      const captures = Object.values(step.capture).map((pattern) => new RegExp(pattern));
-      const timer = setTimeout(() => {
-        killGroup(child);
-        reject(new InfrastructureError('Desktop command timed out'));
-      }, step.timeoutMs);
-      let ready = false;
-      function check() {
-        if (!step.background) return;
-        const output = [stdout, stderr].filter(Boolean).join('\n');
-        if (
-          (!readyWhen || readyWhen.test(output)) &&
-          captures.every((pattern) => pattern.exec(output)?.[1] !== undefined)
-        ) {
-          clearTimeout(timer);
-          ready = true;
-          done({ stdout, stderr, code: 0 });
-        }
-      }
-      child.once('spawn', check);
-      child.stdout.setEncoding('utf8').on('data', (chunk) => {
-        if (!ready) {
-          stdout += chunk;
-          check();
-        }
-      });
-      child.stderr.setEncoding('utf8').on('data', (chunk) => {
-        if (!ready) {
-          stderr += chunk;
-          check();
-        }
-      });
-      child.once('error', (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
-      child.once('close', (code) => {
-        clearTimeout(timer);
-        this.commands.delete(child);
-        if (step.background && !ready) reject(new InfrastructureError('Desktop command exited before readiness'));
-        else done({ stdout, stderr, code: code ?? 1 });
-      });
-    });
+    child.once('close', () => this.commands.delete(child));
+    return runStep(child, step, () => killGroup(child));
   }
 
   async copyIn(hostPath: string, guestPath: string) {

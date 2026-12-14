@@ -1,6 +1,8 @@
 import type { Stream } from 'node:stream';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 
+import type { CrashReport } from '../types.js';
+
 export interface EnvironmentRunStep {
   run: string;
   cwd?: string;
@@ -32,11 +34,17 @@ export interface EnvironmentTransport {
 
 export interface Environment {
   readonly name: string;
+  readonly platform: 'darwin' | 'linux';
+  readonly startupCrashWaitMs?: number;
   provision(): Promise<void>;
   run(step: EnvironmentRunStep): Promise<EnvironmentRunResult>;
   copyIn(hostPath: string, guestPath: string): Promise<void>;
   afterSetup(captures: Record<string, string>): Promise<void>;
   transport(options: EnvironmentTransportOptions): Promise<EnvironmentTransport>;
+  readonly bundleId?: string;
+  checkCrashReport?(processHint?: string): Promise<CrashReport | undefined>;
+  verifyBoundedMode?(): Promise<void>;
+  collectDiagnostics?(destDir: string): Promise<void>;
   platformNote(): string;
   prerequisites(): Promise<string | undefined>;
   dispose(): Promise<void>;
