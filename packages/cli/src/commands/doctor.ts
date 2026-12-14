@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
-import { desktopCommands, onPath, runtimeProblem } from '@bugpatrol/agents';
+import { detectCapabilities, onPath, runtimeProblem } from '@bugpatrol/agents';
 import {
   type BugpatrolConfig,
   ConfigError,
@@ -120,25 +120,8 @@ export async function runChecks(
       fatal: true,
     });
   if (config.app.platform === 'desktop') {
-    checks.push({
-      name: 'desktop-os',
-      ok: process.platform === 'linux',
-      detail: 'Private Cua desktops require Linux/Xvfb',
-      fatal: true,
-    });
-    for (const command of desktopCommands(config)) {
-      const unresolved = command.includes('${');
-      checks.push({
-        name: `desktop:${command}`,
-        ok: unresolved || onPath(command),
-        detail: unresolved
-          ? 'Resolved from environment/setup at connect time'
-          : onPath(command)
-            ? 'Installed'
-            : 'Missing executable',
-        fatal: true,
-      });
-    }
+    const { desktop } = await detectCapabilities(config, ['desktop']);
+    checks.push({ name: 'desktop', ok: !desktop, detail: desktop ?? 'Desktop prerequisites available', fatal: true });
   }
   // The pinned image and the AppModel belong to the deterministic web gate
   // (`bugpatrol run`). They do not apply to the agents.
@@ -189,7 +172,7 @@ function gateChecks(root: string, image: string): DoctorCheck[] {
 async function urlCheck(config: BugpatrolConfig): Promise<DoctorCheck | undefined> {
   const { platform, setup, connect } = config.app;
   if (platform !== 'web' && platform !== 'api') return undefined;
-  if (setup.some((command) => command.background)) return undefined;
+  if (setup.some((command) => 'run' in command && command.background)) return undefined;
   const url = connect.url ?? config.run?.url;
   if (!url) return undefined;
   // The gate starts run.command itself before it captures run.url.

@@ -152,6 +152,7 @@ export const paths = {
   review: (root: string, pr: number, profile?: string) => state(root, profile, 'reviews', `pr-${pr}.json`),
   /** What one review keeps besides its record: the claim routines and their replays. Nothing else reads it. */
   reviewDir: (root: string, pr: number, profile?: string) => state(root, profile, 'reviews', `pr-${pr}`),
+  patrolRun: (root: string, id: string, profile?: string) => state(root, profile, 'nights', `${recordId(id)}.json`),
   sessions: (root: string, profile?: string) => state(root, profile, 'sessions'),
   session: (root: string, id: string, profile?: string) => state(root, profile, 'sessions', recordId(id)),
   agents: (root: string, profile?: string) => state(root, profile, 'agents.json'),

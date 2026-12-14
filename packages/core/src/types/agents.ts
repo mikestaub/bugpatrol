@@ -843,7 +843,32 @@ export type AgentsFile = {
   agents: AgentStatus[];
 };
 
+export type SessionOutcome = 'tested' | 'partial' | 'not tested';
+
+export type PatrolRun = {
+  id: string;
+  night: string;
+  startedAt: string;
+  revision?: string;
+  sessions: { id: string; status: SessionOutcome; reason: string }[];
+  delivery: ({ operation: 'publish' | 'sync'; issueId?: string } & (
+    | { status: 'published' | 'synced' }
+    | { status: 'deferred' | 'failed' | 'skipped'; reason: string }
+  ))[];
+  problems: string[];
+};
+
+/** Older records predate eligibility. Managed explorations start quarantined until finalized. */
+export function isSessionEligible(session: SessionSummary): boolean {
+  return !session.fatalInfrastructure && session.eligibility !== 'quarantined' && session.status !== 'failed';
+}
+
 export type SessionSummary = {
+  eligibility?: 'eligible' | 'quarantined';
+  night?: string;
+  outcomeStatus?: SessionOutcome;
+  outcomeReason?: string;
+  fatalInfrastructure?: string;
   version: 1;
   id: string;
   role: AgentRole;

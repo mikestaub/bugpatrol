@@ -9,6 +9,7 @@ import { CliDriver, PRIVATE_DIR } from './cli.js';
 import { CuaDriver } from './cua/driver.js';
 import { ElectronDriver } from './electron.js';
 import { launchElectron } from './electron-launch.js';
+import type { Environment } from './environment/types.js';
 import { MaestroDriver } from './maestro.js';
 import { type ReadOnlyOptions, WriteLog } from './readonly.js';
 import type { Driver } from './types.js';
@@ -75,6 +76,8 @@ export function createDriver(
   source: string = resolve(config.app.source),
   contract?: Contract,
   writes?: WriteLog,
+  environment?: Environment,
+  resolveDeclared?: (value: string) => string,
 ): Driver {
   const { platform, connect } = config.app;
   const readOnly = readOnlyOptions(config.app, writes);
@@ -93,17 +96,26 @@ export function createDriver(
   }
   if (platform === 'desktop') {
     if (!connect.cua) throw new ConfigError('Desktop driver requires app.connect.cua.launch');
-    return new CuaDriver({
-      ...connect.cua,
-      command: vars(connect.cua.command),
-      windowManager: vars(connect.cua.windowManager),
-      launch: vars(connect.cua.launch),
-      args: connect.cua.args.map((arg) => arg.split(PRIVATE_DIR).map(vars).join(PRIVATE_DIR)),
-      windowTitle: connect.cua.windowTitle ? vars(connect.cua.windowTitle) : undefined,
-      viewport: config.viewports[0]!,
-      redact,
-      ...(readOnly ? { writes: readOnly.log } : {}),
-    });
+    const guest =
+      resolveDeclared ??
+      ((text: string) => {
+        if (/\$\{|\{\{/.test(text)) throw new ConfigError('Desktop placeholders require a declared variable resolver');
+        return text;
+      });
+    return new CuaDriver(
+      {
+        ...connect.cua,
+        command: vars(connect.cua.command),
+        windowManager: vars(connect.cua.windowManager),
+        launch: guest(connect.cua.launch),
+        args: connect.cua.args.map((arg) => arg.split(PRIVATE_DIR).map(guest).join(PRIVATE_DIR)),
+        windowTitle: connect.cua.windowTitle ? guest(connect.cua.windowTitle) : undefined,
+        viewport: config.viewports[0]!,
+        redact,
+        ...(readOnly ? { writes: readOnly.log } : {}),
+      },
+      environment,
+    );
   }
   if (platform === 'api') {
     const url = connect.url ?? config.run?.url;

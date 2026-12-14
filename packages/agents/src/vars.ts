@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { missingId } from '@bugpatrol/contract';
-import type { AppConfig } from '@bugpatrol/core';
+import { type AppConfig, ConfigError } from '@bugpatrol/core';
+import { MODEL_KEYS } from '@bugpatrol/decide';
+
+const credentials = new Set([...Object.values(MODEL_KEYS), 'GH_TOKEN', 'GITHUB_TOKEN']);
 
 const placeholder = /\{\{([A-Za-z_][A-Za-z_0-9]*)(\|missing)?\}\}|\$\{([A-Za-z_][A-Za-z_0-9]*)\}/g;
 
@@ -93,12 +96,12 @@ export class Vars {
    * as written.
    */
   resolve(text: string): string {
-    return this.interpolate(text, false, true);
+    return this.interpolate(text, 'shell');
   }
 
   /** Only repository-owned setup commands and paths may read the host environment. */
   resolveConfig(text: string): string {
-    return this.interpolate(text, true, true);
+    return this.interpolate(text, 'config');
   }
 
   /**
@@ -107,27 +110,61 @@ export class Vars {
    * `${NAME}` is a mistake in the config and fails here, not in the app.
    */
   resolveStrict(text: string): string {
-    return this.interpolate(text, false, false);
+    return this.interpolate(text, 'strict');
+  }
+
+  /** Guest connection fields have no shell and cannot read undeclared host values. */
+  resolveDeclared(text: string): string {
+    return this.interpolate(text, 'declared');
+  }
+
+  /** Filter both host inheritance and interpolation, including names listed in app.secrets. */
+  setupStep(explicit: Record<string, string>, host: boolean) {
+    const blocked = (name: string) => credentials.has(name) && !Object.hasOwn(explicit, name);
+    const env = Object.fromEntries(
+      Object.entries(explicit).map(([name, value]) => [
+        name,
+        value
+          .split('{{PRIVATE_DIR}}')
+          .map((part) => this.interpolate(part, 'config', blocked))
+          .join('{{PRIVATE_DIR}}'),
+      ]),
+    );
+    return {
+      env,
+      blocked,
+      resolve: (text: string) => this.interpolate(text, host ? 'config' : 'shell', blocked, env),
+    };
   }
 
   /** `{{NAME|missing}}` gives an id of the same shape as the value that does not exist (see `missingId`). */
-  private interpolate(text: string, trusted: boolean, lenientShell: boolean): string {
+  private interpolate(
+    text: string,
+    mode: 'shell' | 'config' | 'strict' | 'declared',
+    blocked?: (name: string) => boolean,
+    overrides?: Record<string, string>,
+  ): string {
     return text.replace(
       placeholder,
       (match, strict: string | undefined, missing: string | undefined, env: string | undefined) => {
         const name = strict ?? env ?? '';
-        const value = this.values.get(name);
+        if (blocked?.(name)) return env ? match : '';
+        const value = overrides && Object.hasOwn(overrides, name) ? overrides[name] : this.values.get(name);
         if (value !== undefined) {
           return missing ? missingId(value) : value;
         }
+        if (mode === 'declared')
+          throw new ConfigError(
+            `Unknown variable ${name} in desktop connection. Declare it in app.secrets or capture it during setup.`,
+          );
         if (env !== undefined) {
-          if (!trusted && lenientShell) return match;
+          if (mode === 'shell') return match;
           const configured = this.env[name];
           if (configured !== undefined) {
             this.configValues.set(name, configured);
             return configured;
           }
-          if (!lenientShell)
+          if (mode === 'strict')
             throw new Error(`Unknown variable ${name}. Available: ${this.names().join(', ') || '(none)'}`);
           return match;
         }

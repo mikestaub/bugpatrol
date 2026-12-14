@@ -1059,43 +1059,40 @@ describe('patrol', () => {
   });
 
   it.each([
-    ['timeout', ['explorer', 'judge']],
+    ['timeout', ['explorer']],
     ['error', ['explorer']],
-  ] as const)(
-    'the judge runs after an explorer timeout, not after an error (%s), and the cycle fails',
-    async (stop, expected) => {
-      const root = await mkdtemp(join(tmpdir(), 'bugpatrol-patrol-'));
-      const roles: string[] = [];
-      try {
-        const result = await runPatrol({
-          root,
-          config,
-          once: true,
-          createDriver: () => new FakeDriver({ home: { elements: [] } }),
-          createRuntime: () => ({
-            label: 'scripted',
-            async run(task) {
-              roles.push(task.role);
-              if (task.role === 'judge') {
-                expect(task.prompt).toContain('Broken home');
-                return { stop: 'done', steps: 1, costUsd: 0, summary: 'Judged' };
-              }
-              await task.tools
-                .find((item) => item.name === 'report_bug')!
-                .run({ title: 'Broken home', what_is_wrong: 'Blank', expected: 'Content', severity: 'major' });
-              return { stop, steps: 3, costUsd: 0, error: 'out of time' };
-            },
-          }),
-        });
-        expect(roles).toEqual(expected);
-        expect(result.problems).toEqual([expect.stringContaining(`Explorer did not finish (${stop})`)]);
-        // A failed cycle tests the same commit again.
-        expect((await new Workspace(root).readAgents()).patrol?.commit).toBeUndefined();
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
-    },
-  );
+  ] as const)('the judge skips an unfinished explorer (%s), and the cycle fails', async (stop, expected) => {
+    const root = await mkdtemp(join(tmpdir(), 'bugpatrol-patrol-'));
+    const roles: string[] = [];
+    try {
+      const result = await runPatrol({
+        root,
+        config,
+        once: true,
+        createDriver: () => new FakeDriver({ home: { elements: [] } }),
+        createRuntime: () => ({
+          label: 'scripted',
+          async run(task) {
+            roles.push(task.role);
+            if (task.role === 'judge') {
+              expect(task.prompt).toContain('Broken home');
+              return { stop: 'done', steps: 1, costUsd: 0, summary: 'Judged' };
+            }
+            await task.tools
+              .find((item) => item.name === 'report_bug')!
+              .run({ title: 'Broken home', what_is_wrong: 'Blank', expected: 'Content', severity: 'major' });
+            return { stop, steps: 3, costUsd: 0, error: 'out of time' };
+          },
+        }),
+      });
+      expect(roles).toEqual(expected);
+      expect(result.problems).toEqual([expect.stringContaining(`Explorer did not finish (${stop})`)]);
+      // A failed cycle tests the same commit again.
+      expect((await new Workspace(root).readAgents()).patrol?.commit).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('the judge leaves out an earlier finding when neither revision is known, and says so', async () => {
     const root = await mkdtemp(join(tmpdir(), 'bugpatrol-patrol-'));
@@ -1125,6 +1122,7 @@ describe('patrol', () => {
         createRuntime: () => ({
           label: 'scripted',
           async run(task) {
+            if (task.role === 'explorer') await task.tools.find((tool) => tool.name === 'look')!.run({});
             if (task.role === 'judge') prompts.push(task.prompt);
             return { stop: 'done', steps: 1, costUsd: 0, summary: 'Done' };
           },
@@ -1161,6 +1159,8 @@ describe('patrol', () => {
       const stale = await waiting('0000000000000000000000000000000000000000', 'Fixed since');
       await waiting(undefined, 'Revision not known');
       await waiting(head, 'Still at this revision');
+      const quarantined = await waiting(head, 'Quarantined at this revision');
+      await f.workspace.updateSession(quarantined, { eligibility: 'quarantined' });
       const prompts: string[] = [];
       const logs: string[] = [];
       await runPatrol({
@@ -1172,6 +1172,7 @@ describe('patrol', () => {
         createRuntime: () => ({
           label: 'scripted',
           async run(task) {
+            if (task.role === 'explorer') await task.tools.find((tool) => tool.name === 'look')!.run({});
             if (task.role === 'judge') prompts.push(task.prompt);
             return { stop: 'done', steps: 1, costUsd: 0, summary: 'Done' };
           },
@@ -1179,6 +1180,7 @@ describe('patrol', () => {
       });
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain('Still at this revision');
+      expect(prompts[0]).not.toContain('Quarantined at this revision');
       expect(prompts[0]).not.toContain('Fixed since');
       expect(prompts[0]).not.toContain('Revision not known');
       expect(logs).toContainEqual(expect.stringMatching(new RegExp(`Did not judge 2 candidate.*${stale}`)));
@@ -1401,7 +1403,8 @@ describe('patrol pull', () => {
         createDriver: () => new FakeDriver({ home: { elements: [] } }),
         createRuntime: () => ({
           label: 'scripted',
-          async run() {
+          async run(task) {
+            if (task.role === 'explorer') await task.tools.find((tool) => tool.name === 'look')!.run({});
             runs++;
             if (runs === 1) {
               await writeFile(join(f.source, 'app.txt'), 'fixed\n');
@@ -1450,6 +1453,7 @@ describe('patrol pull', () => {
         createRuntime: () => ({
           label: 'scripted',
           async run(task) {
+            if (task.role === 'explorer') await task.tools.find((tool) => tool.name === 'look')!.run({});
             runs.push(task.role);
             if (task.role === 'fixer') await writeFile(join(task.workdir!, 'app.txt'), `fixed ${runs.length}\n`);
             return { stop: 'done', steps: 0, costUsd: 0, summary: 'Done' };
@@ -1486,7 +1490,8 @@ describe('patrol pull', () => {
           createDriver: () => new FakeDriver({ home: { elements: [] } }),
           createRuntime: () => ({
             label: 'scripted',
-            async run() {
+            async run(task) {
+              if (task.role === 'explorer') await task.tools.find((tool) => tool.name === 'look')!.run({});
               runs++;
               return { stop, steps: 0, costUsd: 0, error: 'synthetic failure' };
             },
@@ -1519,7 +1524,8 @@ describe('patrol pull', () => {
           createDriver: () => new FakeDriver({ home: { elements: [] } }),
           createRuntime: () => ({
             label: 'scripted',
-            async run() {
+            async run(task) {
+              if (task.role === 'explorer') await task.tools.find((tool) => tool.name === 'look')!.run({});
               runs++;
               return { stop: 'done', steps: 0, costUsd: 0, summary: 'Done' };
             },

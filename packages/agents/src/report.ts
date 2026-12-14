@@ -43,9 +43,14 @@ export function buildReport(input: ReportInput): string {
     input.summary,
     '## What happened',
     body,
-    ...(capture.kind === 'http'
-      ? ['## Request', httpBlock(capture.exchange)]
-      : ['## Screenshots', shots.join('\n\n') || 'No screenshots available.']),
+    ...(capture.kind === 'diagnostic'
+      ? [
+          '## Crash diagnostic',
+          [capture.summary, capture.path, capture.excerpt].filter(Boolean).join('\n').replace(/^/gm, '    '),
+        ]
+      : capture.kind === 'http'
+        ? ['## Request', httpBlock(capture.exchange)]
+        : ['## Screenshots', shots.join('\n\n') || 'No screenshots available.']),
   ];
   if (kind === 'pr' && fix) {
     parts.push(
@@ -72,12 +77,14 @@ export function buildReport(input: ReportInput): string {
         '## Verified in the app',
         `${verdict} — ${retest.reason}`,
         // An API retest has exchanges, not screens: the verdict says what they showed.
-        ...(capture.kind === 'http'
-          ? ['Bugpatrol started the app from this branch, and repeated the requests.']
-          : [
-              `| Screen | Before | After |\n| --- | --- | --- |\n${rows.join('\n')}`,
-              'Bugpatrol started the app from this branch, repeated the flow, and compared the screens.',
-            ]),
+        ...(capture.kind === 'diagnostic'
+          ? []
+          : capture.kind === 'http'
+            ? ['Bugpatrol started the app from this branch, and repeated the requests.']
+            : [
+                `| Screen | Before | After |\n| --- | --- | --- |\n${rows.join('\n')}`,
+                'Bugpatrol started the app from this branch, repeated the flow, and compared the screens.',
+              ]),
       );
     } else parts.push(`Not verified in the app: ${fix.retests?.at(-1)?.reason ?? 'retest disabled'}`);
   }

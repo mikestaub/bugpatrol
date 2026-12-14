@@ -55,6 +55,8 @@ async function terminalParts(root: string, file: string | undefined): Promise<To
 
 /** What a model sees of the evidence of an issue or a candidate. */
 export async function evidenceParts(root: string, evidence: Evidence): Promise<ToolContent[]> {
+  if (evidence.kind === 'diagnostic')
+    return [{ type: 'text', text: [evidence.summary, evidence.path, evidence.excerpt].filter(Boolean).join('\n') }];
   if (evidence.kind === 'http') return [{ type: 'text', text: formatHttpExchange(evidence.exchange) }];
   return [
     ...(await captureParts(root, evidence.screenshot)),

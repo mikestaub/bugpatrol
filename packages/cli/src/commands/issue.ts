@@ -99,9 +99,11 @@ export async function runIssueCommand(
 function showIssue(issue: Issue): string[] {
   const { evidence, closedBy } = issue;
   const capture =
-    evidence.capture.kind === 'image'
-      ? [`Screenshot: ${evidence.capture.screenshot}`]
-      : [`Exchange: ${evidence.capture.exchange.request.method} ${evidence.capture.exchange.request.path}`];
+    evidence.capture.kind === 'diagnostic'
+      ? [evidence.capture.summary, evidence.capture.path ?? '', evidence.capture.excerpt]
+      : evidence.capture.kind === 'image'
+        ? [`Screenshot: ${evidence.capture.screenshot}`]
+        : [`Exchange: ${evidence.capture.exchange.request.method} ${evidence.capture.exchange.request.path}`];
   return [
     `${issue.id}  ${issue.severity}  ${issue.status}  x${issue.occurrences}${issue.github ? `  #${issue.github.number}` : ''}`,
     issue.title,

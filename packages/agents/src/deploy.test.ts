@@ -135,7 +135,8 @@ describe('patrol on an external backend', () => {
         createDriver: () => new FakeDriver({ home: { elements: [] } }),
         createRuntime: () => ({
           label: 'scripted',
-          async run() {
+          async run(task) {
+            await task.tools.find((tool) => tool.name === 'look')!.run({});
             runs++;
             return { stop: 'done', steps: 0, costUsd: 0, summary: 'Done' };
           },

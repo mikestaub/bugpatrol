@@ -166,14 +166,14 @@ export async function syncGitHub(
   root: string,
   config: BugpatrolConfig,
   deps: { gh?: Gh; onLog?: (message: string) => void } = {},
-): Promise<{ changed: string[] }> {
+): Promise<{ changed: string[]; failure?: string }> {
   const changed = new Set<string>();
   if (!config.agents.github.enabled) return { changed: [] };
   const gh = deps.gh ?? defaultGh;
   const ready = await ghReady(gh, config, resolve(root, config.app.source));
   if (!ready.ok) {
     deps.onLog?.(ready.reason);
-    return { changed: [] };
+    return { changed: [], failure: ready.reason };
   }
   const workspace = new Workspace(root, config.profile);
   const { repo } = ready;

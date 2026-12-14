@@ -14,11 +14,13 @@ import {
   type FixProposal,
   type HttpExchange,
   type Issue,
+  isSessionEligible,
   type Lesson,
   type LessonRole,
   type LogRecord,
   layout,
   type MemoryFile,
+  type PatrolRun,
   type PrReview,
   paths,
   type Routine,
@@ -330,8 +332,12 @@ export class Workspace {
     await atomic(paths.sessionFlow(this.root, sessionId, this.profile), flow);
   }
 
+  async saveRun(run: PatrolRun): Promise<void> {
+    await atomic(paths.patrolRun(this.root, run.id, this.profile), run);
+  }
+
   /** `revision`: the revision of the app that the session tests, when it is known. */
-  async startSession(role: AgentRole, revision?: string): Promise<SessionSummary> {
+  async startSession(role: AgentRole, revision?: string, night?: string): Promise<SessionSummary> {
     const now = new Date();
     const id = `ses_${now
       .toISOString()
@@ -344,6 +350,7 @@ export class Workspace {
       ...(this.profile && { profile: this.profile }),
       pid: process.pid,
       ...(revision && { revision }),
+      ...(night && { night, eligibility: 'quarantined' }),
       startedAt: now.toISOString(),
       status: 'running',
       steps: 0,
@@ -565,6 +572,7 @@ export async function dismissedFingerprints(
   const ids = new Set(issue.candidateIds);
   if (!ids.size) return entries;
   for (const session of await workspace.listSessions(Infinity)) {
+    if (!isSessionEligible(session)) continue;
     for (const candidate of await workspace.readCandidates(session.id)) {
       if (ids.has(candidate.id))
         entries[candidate.fingerprint] = { decision: 'dismissed', issueId: issue.id, reason, at };

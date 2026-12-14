@@ -2,18 +2,13 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import type { BugpatrolConfig, Platform } from '@bugpatrol/core';
+import { createEnvironment } from '@bugpatrol/drivers';
 import { onPath } from './runtime/index.js';
 
 const exec = promisify(execFile);
 
 /** Why the machine cannot run a platform, for each platform that it cannot run. */
 export type Capabilities = Partial<Record<Platform, string>>;
-
-/** The programs that a private Cua desktop session runs. */
-export function desktopCommands(config: BugpatrolConfig): string[] {
-  const cua = config.app.connect.cua;
-  return ['setsid', 'Xvfb', 'xauth', 'dbus-run-session', cua?.command ?? 'cua-driver', cua?.windowManager ?? 'openbox'];
-}
 
 const output = async (command: string, args: string[]) => {
   try {
@@ -44,13 +39,8 @@ async function missingFor(config: BugpatrolConfig, platform: Platform): Promise<
       // macOS and Windows always have a display.
       if (!linux || env.DISPLAY || env.WAYLAND_DISPLAY || onPath('Xvfb')) return;
       return 'The Electron app needs a display, and this machine has no display and no Xvfb.';
-    case 'desktop': {
-      if (!linux) return `The desktop app needs Linux and Xvfb, and this machine runs ${process.platform}.`;
-      const missing = desktopCommands(config).filter((command) => !command.includes('${') && !onPath(command));
-      if (missing.length)
-        return `The desktop app needs programs that this machine does not have: ${missing.join(', ')}.`;
-      return;
-    }
+    case 'desktop':
+      return createEnvironment(config).prerequisites();
     case 'ios': {
       if (process.platform !== 'darwin')
         return `iOS needs macOS and a booted simulator, and this machine runs ${process.platform}.`;

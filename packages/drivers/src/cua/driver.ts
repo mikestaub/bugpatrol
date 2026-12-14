@@ -3,9 +3,20 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { locatorFor, stepFor } from '../dom.js';
+import type { Environment, EnvironmentTransport } from '../environment/types.js';
 import { nativeSnapshot } from '../maestro.js';
 import type { WriteLog } from '../readonly.js';
-import type { ActResult, ControlEvent, Driver, DriverAction, Observation, UiElement } from '../types.js';
+import {
+  type ActResult,
+  AppStartupCrashError,
+  type ControlEvent,
+  type Driver,
+  type DriverAction,
+  type Observation,
+  type UiElement,
+  WindowLostError,
+  windowLost,
+} from '../types.js';
 import { Control } from './control.js';
 import { isolatedTransport } from './isolation.js';
 import { type HumanInput, startViewer } from './viewer.js';
@@ -54,7 +65,8 @@ export class CuaDriver implements Driver {
   viewerUrl?: string;
   onControlEvent?: (event: ControlEvent) => void;
   private client?: Client;
-  private isolation?: Awaited<ReturnType<typeof isolatedTransport>>;
+  private interrupted = false;
+  private isolation?: EnvironmentTransport;
   private viewer?: Awaited<ReturnType<typeof startViewer>>;
   private target?: z.infer<typeof windowSchema>;
   private appPid?: number;
@@ -81,15 +93,36 @@ export class CuaDriver implements Driver {
     return this.control.version;
   }
 
-  constructor(private readonly options: CuaOptions) {}
+  constructor(
+    private readonly options: CuaOptions,
+    private readonly environment?: Environment,
+  ) {}
+
+  platformNote() {
+    return this.environment?.platformNote();
+  }
 
   get writes() {
     return this.options.writes;
   }
 
+  onFatalInfrastructure?: (reason: string) => void;
+  checkCrashReport?: Driver['checkCrashReport'];
+
+  private deliveryFailure(error: unknown): never {
+    // Let the session look for a crash before treating window loss as infrastructure.
+    if (!windowLost(error)) this.onFatalInfrastructure?.(this.options.redact(String(error)));
+    throw error;
+  }
+
   private async call(name: string, args: Record<string, unknown>) {
     if (!this.client) throw new Error('Cua driver is not connected');
-    const result = await this.client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: 20000 });
+    const result = await this.client
+      .callTool({ name, arguments: args }, CallToolResultSchema, { timeout: 20000 })
+      .catch((error: unknown) => {
+        this.onFatalInfrastructure?.(this.options.redact(String(error)));
+        throw error;
+      });
     const refusal = z
       .object({ status: z.literal('refused'), refusal: z.object({ code: z.string(), message: z.string() }) })
       .safeParse(result.structuredContent);
@@ -101,13 +134,22 @@ export class CuaDriver implements Driver {
 
   async connect(): Promise<void> {
     try {
-      this.isolation = await isolatedTransport(
-        this.options.command,
-        this.options.windowManager,
-        this.options.viewport.width,
-        this.options.viewport.height,
-      );
+      this.isolation = this.environment
+        ? await this.environment.transport({
+            command: this.options.command,
+            windowManager: this.options.windowManager,
+            width: this.options.viewport.width,
+            height: this.options.viewport.height,
+          })
+        : await isolatedTransport(
+            this.options.command,
+            this.options.windowManager,
+            this.options.viewport.width,
+            this.options.viewport.height,
+          );
+      if (this.interrupted) throw new Error('Desktop interrupted during connection');
       this.client = new Client({ name: 'bugpatrol-cua', version: '0.0.0' });
+      this.client.onclose = () => this.onFatalInfrastructure?.('MCP connection closed');
       this.isolation.transport.stderr?.on('data', (data: Buffer) => {
         this.diagnostics = this.options.redact(this.diagnostics + data.toString()).slice(-2000);
       });
@@ -142,8 +184,14 @@ export class CuaDriver implements Driver {
         else if (matches.length > 1) throw new Error('Several app windows match; configure cua.windowTitle');
         else await new Promise((resolve) => setTimeout(resolve, 200));
       }
-      if (!this.target) throw new Error('Launched app produced no matching private window');
-      await this.observe();
+      try {
+        if (!this.target) throw new WindowLostError('Launched app produced no matching private window');
+        await this.observe();
+      } catch (error) {
+        const report = windowLost(error) ? await this.checkCrashReport?.() : undefined;
+        if (report) throw new AppStartupCrashError(report);
+        throw error;
+      }
       if (this.options.viewer.enabled) {
         this.viewer = await startViewer({
           ...this.options.viewer,
@@ -156,6 +204,7 @@ export class CuaDriver implements Driver {
       }
     } catch (error) {
       await this.close();
+      if (error instanceof AppStartupCrashError) throw error;
       throw new Error(
         `${error instanceof Error ? error.message : String(error)}${this.diagnostics ? `\nPrivate display: ${this.diagnostics}` : ''}`,
       );
@@ -170,7 +219,16 @@ export class CuaDriver implements Driver {
       .windows.filter((window) => window.pid === this.appPid);
   }
 
-  private async capture(tree = true): Promise<Observation & { capture: { kind: 'image'; png: Buffer } }> {
+  private async capture(tree = true) {
+    try {
+      return await this.readWindow(tree);
+    } catch (error) {
+      // A target refresh inside act() can fail before settle() is reached.
+      return this.deliveryFailure(error);
+    }
+  }
+
+  private async readWindow(tree: boolean): Promise<Observation & { capture: { kind: 'image'; png: Buffer } }> {
     if (!this.target) throw new Error('No private app window');
     const result = await this.call('get_window_state', {
       pid: this.target.pid,
@@ -243,7 +301,7 @@ export class CuaDriver implements Driver {
       pid: this.target.pid,
       window_id: this.target.window_id,
       delivery_mode: this.options.deliveryMode,
-    });
+    }).catch((error: unknown) => this.deliveryFailure(error));
   }
 
   private async key(key: string): Promise<void> {
@@ -353,6 +411,7 @@ export class CuaDriver implements Driver {
         };
       });
     } catch (error) {
+      if (windowLost(error)) throw error;
       return {
         ok: false,
         retryable: false,
@@ -404,10 +463,12 @@ export class CuaDriver implements Driver {
   snapshot = nativeSnapshot;
 
   interrupt(): void {
+    this.interrupted = true;
     this.control.close();
   }
 
   async close(): Promise<void> {
+    this.onFatalInfrastructure = undefined;
     this.control.close();
     const pid = this.isolation?.transport.pid;
     const results = await Promise.allSettled([this.viewer?.close(), this.client?.close()]);

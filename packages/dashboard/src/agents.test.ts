@@ -22,6 +22,23 @@ afterEach(async () => {
 });
 
 describe('AgentReader', () => {
+  it('keeps crash diagnostics visible and quarantined candidates out of the waiting list', () => {
+    writeAgentFixture(root);
+    const reader = new AgentReader(root);
+    const candidate = reader.waiting()[0]!;
+    const dir = join(root, '.bugpatrol', 'runs', 'sessions', candidate.sessionId);
+    const capture = { kind: 'diagnostic', summary: 'App crashed', excerpt: 'Startup failed' };
+    writeFileSync(join(dir, 'candidates.jsonl'), `${JSON.stringify({ ...candidate, evidence: { capture } })}\n`);
+    expect(reader.waiting().find((item) => item.id === candidate.id)?.evidence.capture).toEqual(capture);
+    const record = join(dir, 'session.json');
+    writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), eligibility: 'quarantined' }));
+    expect(reader.waiting().some((item) => item.id === candidate.id)).toBe(false);
+    expect(reader.session(candidate.sessionId)?.candidates[0]).toMatchObject({
+      state: 'ignored',
+      evidence: { capture },
+    });
+  });
+
   it('prefers transitions and replay prerequisites over visit-order links', () => {
     writeAgentFixture(root);
     const file = join(root, '.bugpatrol', 'appmap.json');

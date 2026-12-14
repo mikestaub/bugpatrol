@@ -1,11 +1,12 @@
-import type { Endpoint } from '@bugpatrol/core';
-import { ApiDriver } from '@bugpatrol/drivers';
+import { ConfigError, type Endpoint, type SessionSummary } from '@bugpatrol/core';
+import { ApiDriver, AppStartupCrashError } from '@bugpatrol/drivers';
+import { withAppSession } from '../app-session.js';
 import { rankForExplorer } from '../coverage.js';
 import { noGuide, readGuide } from '../guide.js';
 import { explorerPrompt, explorerSystem } from '../prompts.js';
-import type { AgentSession } from '../session.js';
+import { AgentSession } from '../session.js';
 import { BLOCKED, explorerTools } from '../tools/explorer.js';
-import type { RoleOutcome, Runtime, Tool } from '../types.js';
+import type { RoleOutcome, Runtime, Tool, ToolResult } from '../types.js';
 import { lessonsFor } from '../workspace.js';
 import { reflectOnSession } from './reflect.js';
 
@@ -105,19 +106,79 @@ export function stopOnCancellation(session: AgentSession, tool: Tool): Tool {
   return {
     ...tool,
     async run(input) {
-      const result = await tool.run(input);
-      return session.cancelled ? { ...result, done: true } : result;
+      const stopped = (): ToolResult => ({
+        content: [
+          { type: 'text', text: session.fatalInfrastructure ?? (session.crash ? 'App crashed' : 'Interrupted') },
+        ],
+        done: true,
+      });
+      if (session.crash || session.fatalInfrastructure || session.cancelled) return stopped();
+      let result: ToolResult;
+      try {
+        result = await tool.run(input);
+      } catch (error) {
+        if (!session.crash && !session.fatalInfrastructure) throw error;
+        return stopped();
+      }
+      return session.cancelled || session.crash || session.fatalInfrastructure ? { ...result, done: true } : result;
     },
   };
+}
+
+/**
+ * Keep effects private through setup, exploration and disposal. A failed
+ * connection still has a session, even though there was never a usable driver.
+ */
+export async function exploreApp(
+  options: Parameters<typeof withAppSession>[0],
+  record: SessionSummary,
+  explore: (session: AgentSession) => Promise<void>,
+): Promise<SessionSummary> {
+  const { root, config, vars, emit } = options;
+  let active: AgentSession | undefined;
+  const makeSession = (driver?: AgentSession['driver']) =>
+    new AgentSession(root, config, vars, record.id, 'explorer', driver, emit);
+  try {
+    await withAppSession(
+      {
+        ...options,
+        onInterrupt: () => {
+          if (active) active.cancelled = true;
+          options.onInterrupt?.();
+        },
+      },
+      async (driver) => {
+        active = makeSession(driver);
+        await explore(active);
+      },
+    );
+  } catch (error) {
+    const session = active ?? makeSession();
+    if (!active && error instanceof AppStartupCrashError) {
+      await session.recordCrash(error.report, true);
+      return session.finishExploration();
+    }
+    const result = await session.finishExploration(String(error));
+    await session.idle();
+    if (error instanceof ConfigError) throw error;
+    return result;
+  }
+  if (!active) throw new Error('App session ended before exploration');
+  return active.finishExploration();
 }
 
 /** Runs the app-facing role with its shared QA instructions and current map. */
 export async function runExplorer(
   session: AgentSession,
   runtime: Runtime,
-  opts: { goal?: string; maxSteps?: number } = {},
+  opts: { goal?: string; maxSteps?: number; deferEffects?: boolean } = {},
 ): Promise<RoleOutcome> {
   const config = session.config.agents.explorer;
+  const current = await session.workspace.readSession(session.sessionId);
+  await session.workspace.updateSession(session.sessionId, {
+    night: current?.night ?? session.sessionId,
+    eligibility: 'quarantined',
+  });
   const map = await session.workspace.readAppMap();
   const routines = await session.workspace.listRoutines();
   const guide = await readGuide(session.root, session.config);
@@ -150,6 +211,7 @@ export async function runExplorer(
       guide.text ?? '',
       lessonsFor(await session.workspace.readMemory(), 'explorer'),
       session.config.agents.checks,
+      session.driver?.platformNote?.(),
     ),
     prompt: explorerPrompt({
       goal: opts.goal,
@@ -168,14 +230,18 @@ export async function runExplorer(
   session.emit({ kind: 'session-start', summary: 'Explorer started' });
   try {
     const outcome = await runtime.run(task, session.emit);
+    if (!session.crash && (outcome.stop === 'error' || outcome.stop === 'timeout' || wasBlocked(outcome))) {
+      session.recordFatalInfrastructure(
+        `Explorer did not finish (${outcome.stop}): ${outcome.error ?? outcome.summary ?? 'blocked'}`,
+      );
+    }
     const candidates = await session.workspace.readCandidates(session.sessionId);
     const screens = (await session.workspace.readAppMap())?.screens ?? [];
     session.reportBlockedWrites();
     outcome.summary = sessionSummary(outcome, api ? undefined : screens.length, candidates.length, session);
     const gap = api && goalGap(session, api, goal);
     if (gap) outcome.summary = `${outcome.summary}\n${gap}`;
-    await session.workspace.endSession(session.sessionId, {
-      status: outcome.stop === 'error' ? 'failed' : 'finished',
+    await session.workspace.updateSession(session.sessionId, {
       steps: outcome.steps,
       costUsd: outcome.costUsd,
       summary: outcome.summary,
@@ -185,14 +251,17 @@ export async function runExplorer(
     });
     session.emit({ kind: 'session-end', summary: outcome.summary ?? `Explorer stopped: ${outcome.stop}` });
     await session.idle(outcome.costUsd);
-    const learned = await reflectOnSession(session.root, session.config, session.sessionId, {
-      vars: session.vars,
-      onLog: (message) => session.emit({ kind: 'error', summary: message }),
-    });
-    if (learned) session.emit({ kind: 'lesson', summary: `Saved ${learned} lesson(s) for the next sessions` });
+    if (!session.fatalInfrastructure && !session.cancelled && session.observed && !session.crash) {
+      const learned = await reflectOnSession(session.root, session.config, session.sessionId, {
+        vars: session.vars,
+        onLog: (message) => session.emit({ kind: 'error', summary: message }),
+      });
+      if (learned) session.emit({ kind: 'lesson', summary: `Saved ${learned} lesson(s) for the next sessions` });
+    }
+    if (!opts.deferEffects) await session.finishExploration();
     return outcome;
   } catch (error) {
-    await session.workspace.endSession(session.sessionId, { status: 'failed', summary: String(error) });
+    if (!opts.deferEffects) await session.finishExploration(String(error));
     await session.idle();
     throw error;
   }

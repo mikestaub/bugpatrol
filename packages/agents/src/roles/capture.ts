@@ -155,12 +155,12 @@ export async function captureTargets(
             isError: true,
           };
         }
-        await driver.settle();
+        await session.settle();
         const lastIndex = target.steps.length - 1;
         const refreshIndex = api && isSafeApiRead(target.steps[lastIndex]) ? lastIndex : undefined;
         if (refreshIndex !== undefined)
           resumePoint = { target, index: refreshIndex, controlVersion: driver.controlVersion };
-        const observation = await driver.observe();
+        const observation = await session.observe();
         const file = await session.capture(observation, `retest-steps-${input.target}`);
         const { capture } = observation;
         const refreshHint =
@@ -215,8 +215,8 @@ export async function captureTargets(
       async run(input) {
         const target = selected(input);
         if (!target) return { ...response('Choose a valid target number.'), isError: true };
-        await driver.settle();
-        const observation = await driver.observe();
+        await session.settle();
+        const observation = await session.observe();
         target.capture.after = await session.capture(observation, `retest-after-${input.target}`);
         target.capture.afterTerminal = session.lastTerminal;
         target.capture.note = String(input.note ?? '');
@@ -276,7 +276,7 @@ export async function captureTargets(
       targets[0].capture.note ??= 'The explorer stopped without capture_after.';
       targets[0].capture.reached = false;
       try {
-        targets[0].capture.after = await session.capture(await driver.observe(), 'retest-after-1');
+        targets[0].capture.after = await session.capture(await session.observe(), 'retest-after-1');
         targets[0].capture.afterTerminal = session.lastTerminal;
       } catch {
         /* no screen */

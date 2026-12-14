@@ -1,8 +1,15 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { resolve } from 'node:path';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { type Contract, loadContract } from '@bugpatrol/contract';
 import { type AppCommand, type AppConfig, ConfigError, InfrastructureError } from '@bugpatrol/core';
-import { type ReadOnlyProxy, readOnlyOptions, startReadOnlyProxy, WriteLog } from '@bugpatrol/drivers';
+import {
+  type Environment,
+  type ReadOnlyProxy,
+  readOnlyOptions,
+  startReadOnlyProxy,
+  WriteLog,
+} from '@bugpatrol/drivers';
 import type { Vars } from './vars.js';
 
 /** A secret capture shorter than this also matches ordinary numbers and words of the app's output. */
@@ -10,6 +17,8 @@ const SHORT_SECRET = 6;
 
 type Options = {
   root: string;
+  environment?: Environment;
+  signal?: AbortSignal;
   vars: Vars;
   emit?: (summary: string) => void;
   source?: string;
@@ -27,6 +36,7 @@ export const deadServerReason = (down: ServerDown) =>
   `The app's server had stopped when the explorer saw this, so it says nothing about the pull request: ${down.reason}.`;
 
 type RunningApp = {
+  captures: Record<string, string>;
   vars: Vars;
   /**
    * An api app: its contract, loaded one time when setup is done, because
@@ -47,8 +57,48 @@ type RunningApp = {
   stop(): Promise<void>;
 };
 
+const minimal = new Set(['PATH', 'HOME', 'TMPDIR', 'USER', 'LANG', 'LC_ALL', 'SHELL']);
+
+async function artifact(root: string, from: string) {
+  const invalid = () => new ConfigError('copy.from must be strictly inside the project root');
+  if (isAbsolute(from) || from.split(/[\\/]/).includes('..')) throw invalid();
+  const base = await realpath(root);
+  async function checked(path: string) {
+    const canonical = await realpath(path);
+    const part = relative(base, canonical);
+    if (!part || part === '..' || part.startsWith(`..${sep}`) || isAbsolute(part)) throw invalid();
+    return canonical;
+  }
+  const source = await checked(resolve(base, from));
+  if ((await stat(source)).isDirectory()) {
+    for (const item of await readdir(source, { recursive: true, withFileTypes: true }))
+      if (item.isSymbolicLink()) await checked(resolve(item.parentPath, item.name));
+  }
+  return source;
+}
+
+async function bounded<T>(work: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancel: () => void = () => {};
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new InfrastructureError('Environment step timed out')), timeoutMs);
+        cancel = () => reject(signal?.reason);
+        signal?.addEventListener('abort', cancel, { once: true });
+        if (signal?.aborted) cancel();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
 /** Shell commands belong to the app configuration. A source override swaps commands rooted at app.source into the worktree; every command receives BUGPATROL_SOURCE (and BUGHUNTERS_SOURCE, its name before the rename). Output is redacted. */
 export async function startApp(app: AppConfig, opts: Options): Promise<RunningApp> {
+  const setupCaptures = new Map<string, string>();
   const children: ChildProcess[] = [];
   let stopping = false;
   let down: ServerDown | undefined;
@@ -57,28 +107,31 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
   const effectiveSource = opts.source ?? configuredSource;
 
   async function run(command: AppCommand, phase: 'Setup' | 'Teardown'): Promise<void> {
-    const shell = opts.vars.resolveConfig(command.run);
-    const configuredCwd = resolve(opts.root, opts.vars.resolveConfig(command.cwd ?? '.'));
-    const cwd = opts.source && configuredCwd === configuredSource ? opts.source : configuredCwd;
-    const inheritedEnv = { ...process.env };
-    const env = {
-      ...inheritedEnv,
-      ...Object.fromEntries(opts.vars.entries()),
-      BUGPATROL_SOURCE: effectiveSource,
-      BUGHUNTERS_SOURCE: effectiveSource,
-    };
+    const signal = phase === 'Setup' ? opts.signal : undefined;
+    signal?.throwIfAborted();
+    const environment = opts.environment;
+    if (command.on === 'env' && !environment) throw new ConfigError('An on: env step requires a desktop environment');
+    if ('copy' in command) {
+      const from = opts.vars.setupStep({}, true).resolve(command.copy.from);
+      const to = command.copy.to
+        .split('{{PRIVATE_DIR}}')
+        .map((part) => opts.vars.resolveDeclared(part))
+        .join('{{PRIVATE_DIR}}');
+      const path = await artifact(opts.root, from);
+      signal?.throwIfAborted();
+      await bounded(environment!.copyIn(path, to), command.timeoutMs, signal);
+      return;
+    }
+    const host = command.on === 'host';
+    const step = opts.vars.setupStep(command.env, host);
+    const expand = (text: string) =>
+      host ? step.resolve(text) : text.split('{{PRIVATE_DIR}}').map(step.resolve).join('{{PRIVATE_DIR}}');
+    const shell = expand(command.run);
     const started = Date.now();
-    const child = spawn('/bin/sh', ['-c', shell], {
-      cwd,
-      env,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const redactStep = (text: string) => opts.vars.setupRedactor(step.env)(text);
     let output = '';
     let stdout = '';
     let stderr = '';
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
     let settled = false;
     const captures = Object.entries(command.capture).map(([name, pattern]) => [name, new RegExp(pattern)] as const);
     const captured = new Set<string>();
@@ -87,10 +140,59 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
         const match = pattern.exec(output);
         if (match?.[1] === undefined) continue;
         captured.add(name);
+        if (phase === 'Setup') setupCaptures.set(name, match[1]);
         if (command.public.includes(name)) opts.vars.setPublic(name, match[1]);
         else opts.vars.set(name, match[1]);
       }
     };
+    if (!host) {
+      const result = await bounded(
+        environment!.run({
+          run: shell,
+          cwd: command.cwd === undefined ? undefined : expand(command.cwd),
+          env: step.env,
+          timeoutMs: command.timeoutMs,
+          background: command.background,
+          readyWhen: command.readyWhen,
+          capture: command.capture,
+        }),
+        command.timeoutMs,
+        signal,
+      );
+      output = [result.stdout, result.stderr].filter(Boolean).join('\n');
+      matchCaptures();
+      if (result.code !== 0)
+        throw new InfrastructureError(
+          `${phase} environment command failed: exit ${result.code}\n${redactStep(output).slice(-4000)}`,
+        );
+      if (phase === 'Setup')
+        for (const [name] of captures)
+          if (!captured.has(name)) throw new InfrastructureError(`Setup capture ${name} produced nothing`);
+      report(`${phase}: ran environment command \`${redactStep(shell)}\``);
+      return;
+    }
+    const configuredCwd = resolve(opts.root, expand(command.cwd ?? '.'));
+    const cwd = opts.source && configuredCwd === configuredSource ? opts.source : configuredCwd;
+    const inheritedEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => (command.inheritEnv || minimal.has(key)) && !step.blocked(key)),
+    );
+    const env = {
+      ...inheritedEnv,
+      ...Object.fromEntries(opts.vars.entries().filter(([name]) => !step.blocked(name))),
+      ...step.env,
+      BUGPATROL_SOURCE: effectiveSource,
+      BUGHUNTERS_SOURCE: effectiveSource,
+    };
+    const child = spawn('/bin/sh', ['-c', shell], {
+      cwd,
+      env,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    const abort = () => killGroup(child, 'SIGKILL');
+    signal?.addEventListener('abort', abort, { once: true });
     const append = (chunk: string) => {
       output += chunk;
       matchCaptures();
@@ -118,7 +220,7 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
     });
     // Prevent an unhandled rejection when a background command's readiness wait rejects on spawn error.
     void closed.catch(() => undefined);
-    const timeout = setTimeout(() => killGroup(child), command.timeoutMs);
+    const timeout = setTimeout(() => killGroup(child, command.background ? 'SIGTERM' : 'SIGKILL'), command.timeoutMs);
     let exitFailure: string | undefined;
     try {
       if (command.background) {
@@ -181,7 +283,7 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
           if (code === 0 || stopping || down) return;
           down = {
             at: new Date().toISOString(),
-            reason: `the background setup command \`${opts.vars.redact(shell)}\` exited (${signal ? `signal ${signal}` : `exit ${code}`})`,
+            reason: `the background setup command \`${redactStep(shell)}\` exited (${signal ? `signal ${signal}` : `exit ${code}`})`,
           };
           report(`The app's server stopped: ${down.reason}`);
         });
@@ -201,11 +303,11 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
           throw new Error(`capture ${missing.join(', ')} produced nothing (${detail})`);
         }
       }
-      report(`${phase}: ran \`${shell}\` (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+      report(`${phase}: ran \`${redactStep(shell)}\` (${((Date.now() - started) / 1000).toFixed(1)}s)`);
       // What a teardown removed (a test account, a run) is only in its output,
       // and a teardown that skipped something can still exit 0.
       if (phase === 'Teardown' && output.trim()) {
-        const redact = opts.vars.setupRedactor(inheritedEnv);
+        const redact = opts.vars.setupRedactor({ ...inheritedEnv, ...step.env });
         const said = [stdout, stderr].filter(Boolean).map(redact).join('\n').trim().split('\n').slice(-5).join('\n');
         opts.emit?.(`Teardown output:\n${said}`);
       }
@@ -239,7 +341,7 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
         killGroup(child);
       }
       // A child can print inherited credentials even if app.secrets does not list them.
-      const redact = opts.vars.setupRedactor(inheritedEnv);
+      const redact = opts.vars.setupRedactor({ ...inheritedEnv, ...step.env });
       const redacted = [stdout, stderr].filter(Boolean).map(redact).join('\n');
       const tail = redacted.trim().split('\n').slice(-20).join('\n').slice(-4_000);
       const detail = exitFailure ? `Error: ${exitFailure}` : redact(String(cause));
@@ -254,6 +356,7 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
       }
       throw new InfrastructureError(`${message}${artifact}\n${tail}`);
     } finally {
+      signal?.removeEventListener('abort', abort);
       clearTimeout(timeout);
     }
   }
@@ -298,6 +401,7 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
   }
   return {
     vars: opts.vars,
+    captures: Object.fromEntries(setupCaptures),
     ...(contract ? { contract } : {}),
     ...(writes ? { writes } : {}),
     serverDown: () => down,

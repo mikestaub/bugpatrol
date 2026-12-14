@@ -731,6 +731,12 @@ function captureFile(path, label, className = '') {
 
 /** The capture of an issue: its screenshot, or the HTTP exchange of an API as the server formatted it. */
 function captureView(capture, label, className = '') {
+  if (capture?.kind === 'diagnostic')
+    return el('pre', {
+      class: `http ${className}`,
+      title: label,
+      text: isThumb(className) ? 'Crash' : [capture.summary, capture.path, capture.excerpt].filter(Boolean).join('\n'),
+    });
   if (capture?.kind !== 'http') return captureFile(capture?.screenshot, label, className);
   if (isThumb(className)) return httpThumb(capture.exchange?.response?.status, label, className);
   return el('pre', { class: `http ${className}`, title: label, text: capture.text });
@@ -1359,20 +1365,22 @@ function renderIssueDetail() {
   const evidence = issue.evidence ?? {};
   const capture = evidence.capture;
   const shots =
-    capture?.kind === 'http'
-      ? [
-          el('figure', { class: 'http-evidence' }, [
-            captureView(capture, 'HTTP exchange'),
-            el('figcaption', { text: 'HTTP exchange' }),
-          ]),
-        ]
-      : [
-          ['Screenshot', capture?.screenshot],
-          ['Baseline', capture?.baseline],
-          ['Diff', capture?.diff],
-        ]
-          .filter(([, path]) => path)
-          .map(([label, path]) => el('figure', {}, [captureFile(path, label), el('figcaption', { text: label })]));
+    capture?.kind === 'diagnostic'
+      ? [captureView(capture, 'Crash diagnostic')]
+      : capture?.kind === 'http'
+        ? [
+            el('figure', { class: 'http-evidence' }, [
+              captureView(capture, 'HTTP exchange'),
+              el('figcaption', { text: 'HTTP exchange' }),
+            ]),
+          ]
+        : [
+            ['Screenshot', capture?.screenshot],
+            ['Baseline', capture?.baseline],
+            ['Diff', capture?.diff],
+          ]
+            .filter(([, path]) => path)
+            .map(([label, path]) => el('figure', {}, [captureFile(path, label), el('figcaption', { text: label })]));
   const steps = evidence.steps ?? detail.routine?.steps ?? [];
   return el('article', { class: 'card panel issue-detail' }, [
     el('div', { class: 'detail-heading' }, [el('h1', { text: issue.title }), severityChip(issue.severity)]),
@@ -1640,7 +1648,9 @@ function retestBlock(retest, issue) {
   const before = retest.before ?? capture?.screenshot;
   // An API issue has no before file: the reported exchange is the before.
   const beforeView = (path) =>
-    !path && capture?.kind === 'http' ? captureView(capture, 'Before') : captureFile(path, 'Before');
+    !path && (capture?.kind === 'http' || capture?.kind === 'diagnostic')
+      ? captureView(capture, 'Before')
+      : captureFile(path, 'Before');
   const pair = (shot) =>
     el('div', { class: 'retest-shot-pair' }, [
       retest.captures?.length ? el('h4', { text: screenName(shot.screenId) }) : null,
@@ -1793,6 +1803,9 @@ function renderSessionDetail(detail) {
       firstSentence(session.summary) || `${capital(session.role)} session`,
       `${capital(session.role)} · ${formatTime(session.startedAt)}`,
     ),
+    session.outcomeStatus
+      ? el('p', { text: `${session.outcomeStatus} (${session.eligibility}) · ${session.outcomeReason}` })
+      : null,
     statBand([
       { label: 'Duration', value: session.status === 'running' ? 'Running' : formatDuration(report.durationMs) },
       sweep
@@ -1947,9 +1960,11 @@ function findingGroup(group, byId) {
             : el('span', { class: badge ? `badge ${badge}` : 'muted state-words', text: words }),
         ]),
         candidate.route?.reason ? el('p', { class: 'muted', text: candidate.route.reason }) : null,
-        capture?.kind === 'http'
-          ? el('pre', { class: 'http', text: candidate.text })
-          : captureFile(capture?.screenshot, candidate.summary, 'candidate-shot'),
+        capture?.kind === 'diagnostic'
+          ? captureView(capture, 'Crash diagnostic')
+          : capture?.kind === 'http'
+            ? el('pre', { class: 'http', text: candidate.text })
+            : captureFile(capture?.screenshot, candidate.summary, 'candidate-shot'),
       ]);
     }),
   ]);

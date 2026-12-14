@@ -283,7 +283,7 @@ async function runCase(session: AgentSession, item: SweepCase, contract: Contrac
   const driver = session.driver as ApiDriver;
   const run: CaseRun = { sent: 0, results: [] };
   for (const [index, step] of item.steps.entries()) {
-    const result = await driver.act(toAction(step, session));
+    const result = await session.act(toAction(step, session));
     if (result.error === 'rate-limited') return { ...run, rateLimited: true };
     run.sent += 1;
     if (!result.ok) {
@@ -298,7 +298,7 @@ async function runCase(session: AgentSession, item: SweepCase, contract: Contrac
     }
     session.vars.capture(result.captures);
     if (!step.assert?.length) continue;
-    const screen = await driver.observe();
+    const screen = await session.observe();
     const response = screen.capture.kind === 'http' ? screen.capture.exchange?.response : undefined;
     if (screen.capture.kind === 'http') run.exchange = screen.capture.exchange;
     // T8: Bugpatrol does not test an event stream, so a stream proves nothing.

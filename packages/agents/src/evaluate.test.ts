@@ -42,6 +42,7 @@ async function capture(root: string, sessionConfig = config) {
   const observation = await driver.observe();
   const snapshot = driver.snapshot(observation, 'home');
   const candidates = await evaluateScreen(session, { screenId: 'home', observation, snapshot });
+  await session.finishExploration();
   return { workspace, session, candidates };
 }
 
@@ -191,7 +192,9 @@ describe('evaluateScreen', () => {
       observation.capture = { kind: 'image', png: solidPng(width, height, shade) };
       observation.viewport = { width: 10, height: 10, scale };
       const snapshot = driver.snapshot(observation, 'home');
-      return evaluateScreen(session, { screenId: 'home', observation, snapshot });
+      const candidates = await evaluateScreen(session, { screenId: 'home', observation, snapshot });
+      await session.finishExploration();
+      return candidates;
     };
     try {
       // Establish a legacy 1x baseline (without scale recorded on disk).
@@ -236,11 +239,13 @@ describe('evaluateScreen', () => {
       const bytes = PNG.sync.write(png);
       observation.capture = { kind: 'image', png: bytes };
       observation.viewport = { width, height: 600, scale: bytes.readUInt32BE(16) / width };
-      return evaluateScreen(session, {
+      const candidates = await evaluateScreen(session, {
         screenId: 'home',
         observation,
         snapshot: driver.snapshot(observation, 'home'),
       });
+      await session.finishExploration();
+      return candidates;
     };
     try {
       expect(await captureAtWidth(800)).toEqual([]);

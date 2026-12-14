@@ -1,12 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   AgentSession,
   applyRetest,
   attachExternalFix,
   bugMisses,
   createRuntime,
+  detectCapabilities,
   type ExternalFixTarget,
+  exploreApp,
   pendingCandidates,
   replayRoutine,
   retestFix,
@@ -18,12 +21,11 @@ import {
   runPublisher,
   runtimeProblem,
   sessionRevision,
-  startApp,
   syncGitHub,
   Vars,
   Workspace,
-  wasBlocked,
   watchCi,
+  withAppSession,
   withSessionLogs,
 } from '@bugpatrol/agents';
 import {
@@ -34,8 +36,9 @@ import {
   ExitCode,
   formatUsage,
   InfrastructureError,
+  isSessionEligible,
 } from '@bugpatrol/core';
-import { createDriver } from '@bugpatrol/drivers';
+
 import { exitCodeForReview } from './run.js';
 
 type AgentFlags = Record<string, string | string[] | boolean | number>;
@@ -168,7 +171,9 @@ function rolesFor(command: string, config: BugpatrolConfig): AgentRole[] {
     case 'fix':
       return ['fixer', 'explorer', 'judge'];
     case 'patrol':
-      return config.agents.fixer.enabled ? ['explorer', 'judge', 'fixer'] : ['explorer', 'judge'];
+      return (['explorer', 'judge', 'fixer'] as const).filter(
+        (role) => config.agents[role].enabled || (role === 'judge' && config.agents.github.enabled),
+      );
     default:
       return [];
   }
@@ -179,7 +184,10 @@ export function preflight(command: string, config: BugpatrolConfig, env: NodeJS.
   const problems = rolesFor(command, config)
     .map((role) => runtimeProblem(role, config.agents[role].use, env))
     .filter((problem): problem is string => Boolean(problem));
-  if (problems.length) throw new ConfigError(problems.join('\n'));
+  if (problems.length) {
+    const Failure = command === 'explore' || command === 'patrol' ? InfrastructureError : ConfigError;
+    throw new Failure(problems.join('\n'));
+  }
 }
 
 /** Owns lifecycle cleanup for a single agent command, including interrupted runs. */
@@ -192,6 +200,11 @@ export async function runAgentCommand(
   configFile?: string,
 ): Promise<void> {
   const flags = parseAgentFlags(command, args);
+  if (['explore', 'patrol', 'replay'].includes(command)) {
+    const { platform } = config.app;
+    const missing = (await detectCapabilities(config, [platform]))[platform];
+    if (missing) throw new InfrastructureError(missing);
+  }
   preflight(command, config);
   const workspace = new Workspace(root, config.profile);
   if (command === 'patrol') {
@@ -207,7 +220,7 @@ export async function runAgentCommand(
       log(
         `The patrol had ${problems.length} problem(s):\n${problems.map((problem) => `- ${problem.split('\n')[0]}`).join('\n')}`,
       );
-      process.exitCode = 1;
+      process.exitCode = ExitCode.Infrastructure;
     }
     return;
   }
@@ -240,7 +253,8 @@ export async function runAgentCommand(
       issueIds: flags.issue as string[] | undefined,
       dryRun: Boolean(flags.dryRun),
     });
-    if (!flags.dryRun) await syncGitHub(root, config, { onLog: log });
+    if (!flags.dryRun && (await syncGitHub(root, config, { onLog: log })).failure)
+      process.exitCode = ExitCode.Infrastructure;
     if (!outcomes.length) {
       log(
         `Nothing to publish. Bugpatrol opens a PR for each fix that has no PR yet, and a GitHub issue for each open ` +
@@ -265,11 +279,10 @@ export async function runAgentCommand(
     log(
       `${flags.dryRun ? 'Wrote' : 'Opened'} ${count('pr')} PR(s) and ${count('issue')} issue(s); skipped ${count('skipped')}.`,
     );
-    if (count('unpublished')) {
-      log(
-        `${count('unpublished')} item(s) were not published. Run \`bugpatrol publish\` again after you fix the cause.`,
-      );
-      process.exitCode = 1;
+    const missing = count('unpublished') + count('deferred');
+    if (missing) {
+      log(`${missing} item(s) were not published. Run \`bugpatrol publish\` again after you fix the cause.`);
+      process.exitCode = ExitCode.Infrastructure;
     }
     return;
   }
@@ -319,6 +332,7 @@ export async function runAgentCommand(
     const recent = (await workspace.listSessions())
       .filter(
         (item) =>
+          isSessionEligible(item) &&
           item.role === 'explorer' &&
           item.profile === workspace.profile &&
           item.candidates > 0 &&
@@ -335,8 +349,13 @@ export async function runAgentCommand(
           `${stale.map((item) => `${item.id} (${short(item.revision)})`).join(', ')}. ` +
           'Judge one with `bugpatrol judge --session <id>`.',
       );
-    const ids =
+    const requested =
       (flags.session as string[] | undefined) ?? recent.filter((item) => !stale.includes(item)).map((item) => item.id);
+    const ids: string[] = [];
+    for (const id of requested) {
+      const record = await workspace.readSession(id);
+      if (record && isSessionEligible(record) && record.profile === workspace.profile) ids.push(id);
+    }
     if (!ids.length)
       throw new ConfigError('No explorer session has candidates to judge. Run `bugpatrol explore` first.');
     const record = await workspace.startSession('judge');
@@ -396,94 +415,87 @@ export async function runAgentCommand(
     log(`Retest: ${result.outcome}: ${result.reason}`);
     return;
   }
-  let app: Awaited<ReturnType<typeof startApp>> | undefined;
-  let driver: ReturnType<typeof createDriver> | undefined;
-  let activeSession: AgentSession | undefined;
-  const onSignal = () => {
-    if (activeSession) {
-      activeSession.cancelled = true;
-    }
-    driver?.interrupt?.();
-    log('Interrupt received; tearing down after the current operation.');
-  };
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
-  try {
-    app = await startApp(config.app, { root, vars, emit: log, profile: config.profile });
-    driver = createDriver(
-      config,
-      vars.resolveStrict.bind(vars),
-      (value) => vars.redact(value) as string,
-      resolve(root, config.app.source),
-      app.contract,
-      app.writes,
-    );
-    await driver.connect();
-    if (driver.viewerUrl) {
+  const showViewer = async (viewerUrl?: string) => {
+    if (viewerUrl) {
       const directory = join(root, '.bugpatrol', 'runs');
       await mkdir(directory, { recursive: true });
       const path = join(directory, 'desktop-viewer.json');
-      await writeFile(path, JSON.stringify({ url: driver.viewerUrl }), { mode: 0o600 });
+      await writeFile(path, JSON.stringify({ url: viewerUrl }), { mode: 0o600 });
       await chmod(path, 0o600);
-      log(`Private desktop viewer: ${driver.viewerUrl.split('#')[0]} (access link saved in ${path})`);
+      log(`Private desktop viewer: ${viewerUrl.split('#')[0]} (access link saved in ${path})`);
     }
-    if (command === 'replay') {
-      const record = await workspace.startSession('explorer');
-      const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, log);
-      activeSession = session;
-      // A web observation drains the errors it reports, so the bug check reads every one seen during the replay.
-      const errors: string[] = [];
-      const observe = driver.observe.bind(driver);
-      driver.observe = async () => {
-        const observation = await observe();
-        errors.push(...observation.consoleErrors, ...(observation.networkErrors ?? []));
-        return observation;
-      };
-      const replay = await replayRoutine(session, String(flags.id));
-      await workspace.endSession(record.id, {
-        status: replay.ok ? 'finished' : 'failed',
-        summary: replay.ok ? `Replayed ${flags.id}` : replay.error,
-      });
-      if (!replay.ok) throw new InfrastructureError(`Replay failed: ${replay.error}`);
-      log(`Replayed ${flags.id}${replay.degraded ? ' (degraded)' : ''}`);
-      // A repro routine holds the check of its bug, which holds at its end.
-      const check = (await workspace.readRoutine(String(flags.id)))?.bug;
-      if (!check) return;
-      await driver.settle();
-      const screen = await driver.observe();
-      const misses = bugMisses(check, screen, errors);
-      if (misses.length) {
-        log(`The bug no longer shows: ${misses.join(', and ')}`);
-        return;
-      }
-      throw new BugpatrolError(`The bug of ${flags.id} still shows`, ExitCode.Regression);
-    }
-    const record = await workspace.startSession('explorer', (await sessionRevision(root, config, vars)) ?? undefined);
-    const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, log);
-    activeSession = session;
-    const outcome = await withSessionLogs({ config, root, vars, onLog: log, workspace, session: record }, () =>
-      runExplorer(session, createRuntime(config.agents.explorer.use), {
-        goal: flags.goal as string | undefined,
-        maxSteps: flags.steps as number | undefined,
-      }),
-    );
-    // The session-end event already printed the summary.
+  };
+  if (command === 'explore') {
+    // A startup crash can precede the driver callback. Only API revision probes need setup captures.
+    const revision = config.app.platform === 'api' ? undefined : await sessionRevision(root, config, vars);
+    const record = await workspace.startSession('explorer', revision ?? undefined, randomUUID());
+    const result = await exploreApp({ root, config, vars, emit: log }, record, async (session) => {
+      await showViewer(session.driver?.viewerUrl);
+      if (config.app.platform === 'api')
+        await workspace.updateSession(record.id, {
+          revision: (await sessionRevision(root, config, vars)) ?? undefined,
+        });
+      await withSessionLogs({ config, root, vars, onLog: log, workspace, session: record }, () =>
+        runExplorer(session, createRuntime(config.agents.explorer.use), {
+          goal: flags.goal as string | undefined,
+          maxSteps: flags.steps as number | undefined,
+          deferEffects: true,
+        }),
+      );
+    });
     await logUsage(workspace, record.id, log);
-    // A session that could not reach the app tested nothing, which a script must not read as a pass.
-    if (wasBlocked(outcome)) throw new BugpatrolError('The explorer could not test the app', ExitCode.Infrastructure);
+    if (!isSessionEligible(result) || result.outcomeStatus !== 'tested')
+      throw new InfrastructureError(`Explorer ${record.id} ${result.outcomeStatus}: ${result.outcomeReason}`);
     log('Next: run `bugpatrol judge` to file the real bugs as issues, or open `bugpatrol dashboard`.');
-  } finally {
-    try {
-      try {
-        await driver?.close();
-      } finally {
-        await app?.stop();
-      }
-    } finally {
-      process.off('SIGINT', onSignal);
-      process.off('SIGTERM', onSignal);
-    }
+    return;
   }
+  let activeSession: AgentSession | undefined;
+  await withAppSession(
+    {
+      root,
+      config,
+      vars,
+      emit: log,
+      onInterrupt: () => {
+        if (activeSession) activeSession.cancelled = true;
+        log('Interrupt received; tearing down the app.');
+      },
+    },
+    async (driver) => {
+      await showViewer(driver.viewerUrl);
+      if (command === 'replay') {
+        const record = await workspace.startSession('explorer');
+        const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, log);
+        activeSession = session;
+        // A web observation drains the errors it reports, so the bug check reads every one seen during the replay.
+        const errors: string[] = [];
+        const observe = driver.observe.bind(driver);
+        driver.observe = async () => {
+          const observation = await observe();
+          errors.push(...observation.consoleErrors, ...(observation.networkErrors ?? []));
+          return observation;
+        };
+        const replay = await replayRoutine(session, String(flags.id));
+        await workspace.endSession(record.id, {
+          status: replay.ok ? 'finished' : 'failed',
+          summary: replay.ok ? `Replayed ${flags.id}` : replay.error,
+        });
+        if (!replay.ok) throw new InfrastructureError(`Replay failed: ${replay.error}`);
+        log(`Replayed ${flags.id}${replay.degraded ? ' (degraded)' : ''}`);
+        // A repro routine holds the check of its bug, which holds at its end.
+        const check = (await workspace.readRoutine(String(flags.id)))?.bug;
+        if (!check) return;
+        await driver.settle();
+        const screen = await driver.observe();
+        const misses = bugMisses(check, screen, errors);
+        if (misses.length) {
+          log(`The bug no longer shows: ${misses.join(', and ')}`);
+          return;
+        }
+        throw new BugpatrolError(`The bug of ${flags.id} still shows`, ExitCode.Regression);
+      }
+    },
+  );
 }
 
 /**

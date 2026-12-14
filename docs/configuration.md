@@ -47,7 +47,7 @@ version: 1
 app:
   platform: web                 # web | electron | ios | android | api | desktop | cli
   source: .                     # the repo that the fixer edits, relative to the project root
-  setup: []                     # commands: { run, cwd, capture, background, readyWhen, timeoutMs }
+  setup: []                     # ordered run or copy steps
   teardown: []
   connect: { url: http://localhost:3000 }   # or cdp, or appId + device, or cli: { command, timeoutMs, cols, rows, env }
   # connect.allowedOrigins: [https://accounts.example.com]   # web, Electron: other origins the explorer may be on
@@ -113,11 +113,14 @@ agents:
 
 ## Setup and teardown commands
 
-Each item in `app.setup` and `app.teardown` is one shell command:
+Each item in `app.setup` and `app.teardown` runs a shell command or copies an artifact. Steps run in order. Shell commands accept the following fields.
 
 | Field | What it does |
 | --- | --- |
 | `run` | The shell command |
+| `on` | `host` by default. Use `env` to run in the private desktop |
+| `env` | Variables for this step only. Values can reference setup captures and host variables |
+| `inheritEnv` | Host only. Set to `false` to limit inheritance to `PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_ALL` and `SHELL`. Declared app variables, captures, step variables and both source paths are still provided |
 | `cwd` | The folder for the command, relative to the project root |
 | `capture` | A map from a name to a regex. The first group of the match becomes a value, for example `{ CDP_PORT: 'CDP :(\d+)' }` |
 | `public` | Captures that are not secrets, such as a port or a terminal size, for example `[TUI_COLS, TUI_ROWS]` |
@@ -125,7 +128,30 @@ Each item in `app.setup` and `app.teardown` is one shell command:
 | `readyWhen` | For a background command: Bugpatrol waits until the output matches this regex |
 | `timeoutMs` | The time limit. The default is 10 minutes |
 
-Each command gets Bugpatrol's environment without any lowercase `npm_*` variable. `npx` and package manager scripts set those for Bugpatrol itself, and they name that launcher, not the app, and a guard such as `only-allow` in the app's `preinstall` would read `npm_config_user_agent` and refuse.
+By default each host command gets Bugpatrol's environment without any lowercase `npm_*` variable. `npx` and package manager scripts set those for Bugpatrol itself, and they name that launcher, not the app, and a guard such as `only-allow` in the app's `preinstall` would read `npm_config_user_agent` and refuse.
+
+Host setup and teardown withhold Bugpatrol's model provider keys, `GH_TOKEN` and `GITHUB_TOKEN` from inheritance and interpolation in commands and working directories. A step can opt in by name with `env: { GH_TOKEN: '${GH_TOKEN}' }`. Keep setup-only credentials out of `app.secrets`, which the explorer can use.
+
+### Desktop environments
+
+`app.connect.cua.environment` defaults to `xvfb`. The object form `{ kind: xvfb }` selects the same Linux desktop. It has its own display, session bus, home and temporary directory. It shares the host filesystem and user account. Run `bugpatrol doctor` to check prerequisites.
+
+```yaml
+app:
+  platform: desktop
+  setup:
+    - run: ./build.sh
+    - copy: { from: build/settings.json, to: settings.json }
+    - on: env
+      run: test -f "{{PRIVATE_DIR}}/settings.json"
+  connect:
+    cua:
+      environment: xvfb
+      launch: /opt/example/bin/app
+      args: ["--settings={{PRIVATE_DIR}}/settings.json"]
+```
+
+A copy runs on `env` and accepts an optional `timeoutMs`. Its source must be below the project root. Parent path components and symlinks leading outside the root are rejected. Relative Xvfb destinations start in `{{PRIVATE_DIR}}`. Commands on `env` receive the desktop environment plus only their explicit `env` map. The desktop launch path, arguments and window title can reference declared secrets and captures. Undeclared host variables in those fields are errors.
 
 Bugpatrol stops background commands itself and runs `app.teardown` on every exit: after a finished run, a failed setup, an error and an interrupt. Anything that setup starts outside its own processes, such as a Docker compose project or a registration with a dev tool, needs a teardown command, or it outlives the run. A pull request review builds the head and the base in worktrees whose path is new for each run (`BUGPATROL_SOURCE`), so a setup that names its resources after that path never reuses the names of an earlier run. A second review of a pull request stops while one runs.
 
@@ -148,8 +174,8 @@ replay on another account types a new value. A routine that saved such a value
 literally fails on the next new account, because the app refuses it as taken. Setup
 can capture its own `RUN_ID` instead.
 
-Repository-owned setup and teardown commands and their `cwd` may also expand
-`${NAME}` from the host environment. Those values are redacted from text output
+Host setup and teardown commands and their `cwd` may also expand
+`${NAME}` from the host environment, subject to the credential rules above. Those values are redacted from text output
 but do not become available to the agent. Review configuration before running an
 untrusted repository: setup commands are executable code. Text redaction does
 not mask screenshots.

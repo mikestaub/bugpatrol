@@ -203,14 +203,15 @@ describe('the state branch', () => {
         createDriver: () => new FakeDriver({ home: { elements: [] } }),
         createRuntime: () => ({
           label: 'scripted',
-          async run() {
+          async run(task) {
+            await task.tools.find((tool) => tool.name === 'look')!.run({});
             explores++;
             return { stop: 'done', steps: 0, costUsd: 0, summary: 'Done' };
           },
         }),
       });
     expect((await patrol(a)).problems).toEqual([]);
-    expect((await patrol(b)).problems).toEqual([]);
+    expect((await patrol(b)).problems).toEqual([expect.stringContaining('No sessions tested')]);
     expect(explores).toBe(1);
     expect(read(b, 'runs/agents.json').patrol.commit).toBe(git(b, 'rev-parse', 'HEAD'));
     expect(git(b, 'ls-remote', 'origin', 'main').split('\t')[0]).toBe(git(b, 'rev-parse', 'HEAD'));

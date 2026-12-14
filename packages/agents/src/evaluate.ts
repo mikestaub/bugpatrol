@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type Candidate, fingerprint, type Issue, paths, type RoutineStep, shortHash } from '@bugpatrol/core';
+import {
+  type Candidate,
+  fingerprint,
+  type Issue,
+  isSessionEligible,
+  paths,
+  type RoutineStep,
+  shortHash,
+} from '@bugpatrol/core';
 import { diff } from '@bugpatrol/diff';
 import type { Observation } from '@bugpatrol/drivers';
 import { evaluateAll, type InvariantViolation, RULES, type ScreenSnapshot } from '@bugpatrol/invariants';
@@ -80,13 +88,17 @@ export async function evaluateScreen(
     `${JSON.stringify(scaledSnapshot, null, 2)}\n`,
   );
 
-  const baseline = await readBaseline(session, screenId);
+  const destination = await readBaseline(session, screenId);
+  const baseline = session.stagedBaselines.get(screenId) ?? destination;
   const baselineScale = baseline.snapshot?.viewport.scale ?? 1;
   const scaleChanged =
     Boolean(baseline.snapshot) &&
     !sameCaptureScale(baseline.snapshot!.viewport.width, baselineScale, scaledSnapshot.viewport.width, captureScale);
   const firstSight = !baseline.snapshot || scaleChanged;
-  if (firstSight) await saveBaseline(session, baseline, screenshot, scaledSnapshot);
+  if (firstSight) {
+    session.stagedBaselines.set(screenId, { png: join(session.root, screenshot), snapshot: scaledSnapshot });
+    session.stage(() => saveBaseline(session, destination, screenshot, scaledSnapshot));
+  }
 
   const native = observation.platform === 'ios' || observation.platform === 'android';
   const enabled = new Set<string>(session.config.agents.checks);
@@ -114,7 +126,8 @@ export async function evaluateScreen(
   }
 
   const fresh = await dropDecided(session, screenId, entries);
-  await closeAbsentChecks(session, screenId, new Set(entries.map((entry) => entryFingerprint(screenId, entry))));
+  const fired = new Set(entries.map((entry) => entryFingerprint(screenId, entry)));
+  session.stage(() => closeAbsentChecks(session, screenId, fired));
   if (fresh.length === 0) return [];
 
   const routeResult = { to: 'judge' as const, reason: 'Automatic check' };
@@ -233,15 +246,17 @@ async function dropDecided(session: AgentSession, screenId: string, entries: Ent
 export async function addOccurrence(session: AgentSession, issueId: string): Promise<void> {
   if (session.seenIssues.has(issueId)) return;
   session.seenIssues.add(issueId);
-  const issue = await session.workspace.readIssue(issueId);
-  if (!issue || issue.status === 'dismissed' || issue.status === 'fixed') return;
-  await session.workspace.saveIssue({
-    ...issue,
-    occurrences: issue.occurrences + 1,
-    notSeen: 0,
-    lastSeenAt: new Date().toISOString(),
+  session.stage(async () => {
+    const issue = await session.workspace.readIssue(issueId);
+    if (!issue || issue.status === 'dismissed' || issue.status === 'fixed') return;
+    await session.workspace.saveIssue({
+      ...issue,
+      occurrences: issue.occurrences + 1,
+      notSeen: 0,
+      lastSeenAt: new Date().toISOString(),
+    });
+    session.emit({ kind: 'issue', summary: `Seen again: ${issue.title}` });
   });
-  session.emit({ kind: 'issue', summary: `Seen again: ${issue.title}` });
 }
 
 /** Three clean visits close an issue caused only by automatic checks on this screen. */
@@ -263,6 +278,7 @@ export async function closeAbsentChecks(
   );
   const sources = new Map<string, Candidate>();
   for (const record of await session.workspace.listSessions(Infinity)) {
+    if (!isSessionEligible(record)) continue;
     for (const candidate of await session.workspace.readCandidates(record.id)) sources.set(candidate.id, candidate);
   }
   for (const id of ids) {

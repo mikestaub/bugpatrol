@@ -203,7 +203,7 @@ function captureEvidence(session: AgentSession): Evidence | undefined {
 }
 
 async function observe(session: AgentSession, label: string, summary?: string): Promise<ToolResult> {
-  const observation = await session.driver!.observe();
+  const observation = await session.observe();
   const capture = await session.capture(observation, label);
   const contract = session.driver instanceof ApiDriver ? session.driver.policy.contract : undefined;
   return {
@@ -356,10 +356,10 @@ async function act(session: AgentSession, action: DriverAction, recorded?: Routi
   const replacement = 'ref' in action ? resolveOldRef(session, action.ref) : undefined;
   if (replacement && 'ref' in action) action = { ...action, ref: replacement.ref };
   const summary = describe(session, action);
-  const result = await session.driver!.act(action);
+  const result = await session.act(action);
   if (!result.ok) return failed(session, result.error ?? 'Action failed', summary);
   session.vars.capture(result.captures);
-  const settled = await session.driver!.settle();
+  const settled = await session.settle();
   const viewed = await observe(session, action.kind, summary);
   if (version !== session.driver!.controlVersion)
     return failed(session, 'Human takeover interrupted this action. Look again; start a new routine.', summary);
@@ -903,7 +903,7 @@ function accessibilityTool(session: AgentSession, readSnapshot: () => Promise<un
           return { ...text('Invalid or expired snapshot cursor. Omit cursor to read a new snapshot.'), isError: true };
         }
       } else {
-        const json = JSON.stringify(session.vars.redact(await readSnapshot()));
+        const json = JSON.stringify(session.vars.redact(await session.driverCall(readSnapshot)));
         snapshot = { id: randomUUID(), json };
       }
       const { id, json } = snapshot;
@@ -1239,7 +1239,7 @@ export function explorerTools(
         const append = input.append === true;
         const summary = describe(session, { kind: 'type', ref, value });
         await session.activity('Typing in a field');
-        const result = await session.driver!.act({
+        const result = await session.act({
           kind: 'type',
           ref,
           value: session.vars.resolve(value),
@@ -1247,7 +1247,7 @@ export function explorerTools(
           append,
         });
         if (!result.ok) return failed(session, result.error ?? 'Action failed', summary);
-        await session.driver!.settle();
+        await session.settle();
         const viewed = await observe(session, 'type', summary);
         if (version !== session.driver!.controlVersion)
           return failed(session, 'Human takeover interrupted typing. Look again; start a new routine.', summary);
@@ -1337,8 +1337,8 @@ export function explorerTools(
         const name = arg(input, 'name');
         const description = arg(input, 'description');
         await session.activity(`Recording ${name}`);
-        await session.driver!.settle();
-        const observation = await session.driver!.observe();
+        await session.settle();
+        const observation = await session.observe();
         const capture = await session.capture(observation, id);
         const findings = session.config.agents.checks.length
           ? await evaluateScreen(session, {
@@ -1464,7 +1464,7 @@ export function explorerTools(
           };
         }
         session.startFlow(id);
-        await session.driver!.settle();
+        await session.settle();
         return observe(session, `routine-${id}`, `Replayed the routine ${id}`);
       },
     },
@@ -1524,7 +1524,7 @@ export function explorerTools(
         const title = arg(input, 'title');
         const rule = api ? z.enum(API_RULES).optional().parse(input.rule) : undefined;
         if (!session.lastCapture || !session.lastObservation) {
-          await session.capture(await session.driver!.observe(), 'reported-bug');
+          await session.capture(await session.observe(), 'reported-bug');
         }
         const capture = captureEvidence(session);
         if (!capture)

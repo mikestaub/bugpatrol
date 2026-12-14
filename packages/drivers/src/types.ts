@@ -122,7 +122,27 @@ export type DriverAction =
 /** A response before redaction. See `Driver.lastRaw`. */
 export type RawResponse = { status: number; headers: Record<string, string>; json?: unknown; text: string };
 
+export type CrashReport = { summary: string; path?: string; excerpt: string };
+
+export class AppStartupCrashError extends Error {
+  constructor(readonly report: CrashReport) {
+    super(report.summary);
+  }
+}
+
+export class WindowLostError extends Error {}
+
+/** Adapters can signal a lost window explicitly or forward a native window error. */
+export function windowLost(error: unknown): boolean {
+  return (
+    error instanceof WindowLostError ||
+    /window[ _-](?:was )?(?:lost|gone|closed|missing|not[ _-]found|disappeared)/i.test(String(error))
+  );
+}
+
 export type ActResult = {
+  /** Delivery failed at the driver boundary. Invalid targets remain ordinary tool errors. */
+  fatalInfrastructure?: boolean;
   ok: boolean;
   /** False when delivery may be partial or a control boundary invalidated the path. */
   retryable?: boolean;
@@ -151,6 +171,10 @@ export interface AccessibilityNode {
 }
 
 export interface Driver {
+  /** Only a new report for this app, while the transport is healthy. */
+  checkCrashReport?(): Promise<CrashReport | undefined>;
+  onFatalInfrastructure?: (reason: string) => void;
+  platformNote?(): string | undefined;
   readonly viewerUrl?: string;
   readonly controlVersion?: number;
   onControlEvent?: (event: ControlEvent) => void;
