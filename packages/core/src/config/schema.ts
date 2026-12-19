@@ -3,6 +3,7 @@ import type { AgentRole } from '../types/agents.js';
 import { HTTP_METHODS } from '../types/endpoint.js';
 import { CLI_AGENTS, cliPreset } from './agents.js';
 import { denyRule } from './deny.js';
+import { isLoopback } from './loopback.js';
 
 function validRegex(value: string): boolean {
   try {
@@ -370,6 +371,23 @@ export const appSchema = z
          * request (Metro for Expo web, a cold Vite or webpack) needs longer.
          */
         loadTimeoutMs: z.number().int().positive().optional(),
+        /**
+         * Web: cookies the browser starts with, by name, for the connect URL's
+         * origin. A value can use setup captures as ${NAME}. For an app whose
+         * only sign-in is a third-party one that the explorer cannot complete.
+         */
+        cookies: z.record(z.string().min(1), z.string()).default({}),
+        /**
+         * Web: a Playwright storage state file (cookies and local storage)
+         * the browser starts with. The path can use setup captures as ${NAME}.
+         */
+        storageState: z.string().min(1).optional(),
+        /**
+         * Web: accept a self-signed HTTPS certificate. Only for an app on a
+         * loopback address: the connect URL and every allowed origin must be
+         * one, because the browser cannot accept a certificate for one origin only.
+         */
+        acceptSelfSignedCertificate: z.boolean().default(false),
         /** Electron: the CDP endpoint, e.g. http://127.0.0.1:${CDP_PORT}. */
         cdp: z.string().optional(),
         /**
@@ -861,6 +879,19 @@ export const bugpatrolConfigSchema = z
         message:
           'An Electron app can send requests before Bugpatrol attaches over CDP, and its service workers open WebSockets that CDP rules do not reach. Name its backend in app.readOnly.proxy, and point the app at the proxy with {{NAME}}.',
       });
+    }
+    if (config.app.connect.acceptSelfSignedCertificate) {
+      const origins = [config.app.connect.url ?? config.run?.url, ...config.app.connect.allowedOrigins];
+      const hasPlaceholder = (value: string) =>
+        /\$\{[A-Za-z_][A-Za-z_0-9]*\}|\{\{[A-Za-z_][A-Za-z_0-9]*(?:\|missing)?\}\}/.test(value);
+      if (platform !== 'web' || origins.some((origin) => !origin || (!hasPlaceholder(origin) && !isLoopback(origin)))) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['app', 'connect', 'acceptSelfSignedCertificate'],
+          message:
+            'app.connect.acceptSelfSignedCertificate is for a web app on a loopback address: app.connect.url and every app.connect.allowedOrigins must be localhost, 127.0.0.1 or [::1].',
+        });
+      }
     }
     // Bugpatrol sees the requests of these apps only through a read-only proxy.
     if (

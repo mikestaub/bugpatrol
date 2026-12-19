@@ -898,6 +898,7 @@ async function withBuild<T>(
           worktree,
           app?.contract,
           app?.writes,
+          root,
           environment,
           vars.resolveDeclared.bind(vars),
         );

@@ -679,6 +679,85 @@ describe('explorer, replay, and judge', () => {
     }
   });
 
+  it('refuses to save an empty routine and preserves a replayed routine on disk', async () => {
+    const f = await fixture();
+    try {
+      const tools = explorerTools(f.session);
+      const beforeWalk = await run(tools, 'save_routine', { id: 'empty-start', description: 'Nothing walked yet' });
+      expect(beforeWalk.isError).toBe(true);
+      expect(await f.workspace.readRoutine('empty-start')).toBeUndefined();
+
+      await run(tools, 'look');
+      await run(tools, 'tap', { ref: 'e1' });
+      await run(tools, 'save_routine', { id: 'enter-app', description: 'Enter app' });
+      const original = await f.workspace.readRoutine('enter-app');
+      expect(original?.steps).toHaveLength(1);
+
+      f.driver.current = 'home';
+      const replayed = await run(tools, 'run_routine', { id: 'enter-app' });
+      expect(replayed.isError).toBeFalsy();
+      const overwrite = await run(tools, 'save_routine', { id: 'enter-app', description: 'Re-saved after replay' });
+      expect(overwrite.isError).toBe(true);
+      expect(overwrite.content[0]).toMatchObject({ text: expect.stringContaining('replayed, not walked') });
+      expect((await f.workspace.readRoutine('enter-app'))?.steps).toEqual(original?.steps);
+      expect(f.session.anchor.routineId).toBe('enter-app');
+
+      const alias = await run(tools, 'save_routine', { id: 'enter-app-copy', description: 'Alias with no steps' });
+      expect(alias.isError).toBe(true);
+      expect(await f.workspace.readRoutine('enter-app-copy')).toBeUndefined();
+
+      await run(tools, 'wait', { seconds: 0 });
+      const waitOnly = await run(tools, 'save_routine', { id: 'enter-app', description: 'Only a wait' });
+      expect(waitOnly.isError).toBe(true);
+      expect((await f.workspace.readRoutine('enter-app'))?.steps).toEqual(original?.steps);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a wait-only save without overwriting a routine when the anchor has a deep dependency chain', async () => {
+    const f = await fixture();
+    try {
+      const tools = explorerTools(f.session);
+      for (const id of ['valuable', 'a', 'b', 'c']) {
+        expect((await run(tools, 'press', { key: id })).isError).toBeFalsy();
+        expect((await run(tools, 'save_routine', { id, description: id })).isError).toBeFalsy();
+        if (id === 'valuable') f.session.startFlow();
+      }
+      expect((await run(tools, 'run_routine', { id: 'c' })).isError).toBeFalsy();
+      const before = await f.workspace.readRoutine('valuable');
+      const anchor = f.session.anchor;
+      await run(tools, 'wait', { seconds: 0 });
+      const result = await run(tools, 'save_routine', { id: 'valuable', description: 'Only waited' });
+      expect(result.isError).toBe(true);
+      expect(await f.workspace.readRoutine('valuable')).toEqual(before);
+      expect(f.session.anchor).toEqual(anchor);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves a recorded screen routine when record_screen runs right after replaying it', async () => {
+    const f = await fixture();
+    try {
+      const tools = explorerTools(f.session);
+      await run(tools, 'look');
+      await run(tools, 'tap', { ref: 'e1' });
+      await run(tools, 'record_screen', { id: 'settings', name: 'Settings', description: 'Settings screen' });
+      const saved = await f.workspace.readRoutine('screen-settings');
+      expect(saved?.steps).toHaveLength(1);
+
+      f.driver.current = 'home';
+      const replayed = await run(tools, 'run_routine', { id: 'screen-settings' });
+      expect(replayed.isError).toBeFalsy();
+      await run(tools, 'record_screen', { id: 'settings', name: 'Settings', description: 'Settings revisited' });
+      const after = await f.workspace.readRoutine('screen-settings');
+      expect(after?.steps).toEqual(saved?.steps);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
   it('resolves a previous ref by role, name and position', async () => {
     const f = await fixture();
     try {

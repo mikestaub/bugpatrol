@@ -199,10 +199,65 @@ describe('CLI token usage', () => {
       '{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"Done."}}',
       '{"type":"turn.completed","usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":5}}',
     ].join('\n');
-    expect(parseCliOutput(out, undefined)).toEqual({
+    expect(parseCliOutput(out, 'codex')).toEqual({
       text: 'Looking at Settings.\nDone.',
       tokens: { input: 1500, output: 25, cacheRead: 800 },
     });
+  });
+
+  it('reports the codex error message instead of a generic CLI exit', () => {
+    const out = [
+      '{"type":"thread.started","thread_id":"t"}',
+      '{"type":"turn.started"}',
+      '{"type":"error","message":"You’ve hit your usage limit."}',
+      '{"type":"turn.failed","error":{"message":"You’ve hit your usage limit."}}',
+    ].join('\n');
+    expect(parseCliOutput(out, 'codex')).toEqual({
+      text: '',
+      tokens: undefined,
+      error: 'You’ve hit your usage limit.',
+    });
+  });
+
+  it('ignores a transient codex retry error after the turn completes', () => {
+    const out = [
+      '{"type":"error","message":"Reconnecting... 1/2"}',
+      '{"type":"item.completed","item":{"id":"i0","type":"agent_message","text":"Done."}}',
+      '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}',
+    ].join('\n');
+    expect(parseCliOutput(out, 'codex')).toEqual({
+      text: 'Done.',
+      tokens: { input: 10, output: 2 },
+    });
+  });
+
+  it.skipIf(!canListen)('surfaces a codex error event as the run error', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bugpatrol-codex-error-'));
+    const path = process.env.PATH;
+    try {
+      const fake = join(root, 'codex');
+      await writeFile(
+        fake,
+        [
+          '#!/bin/sh',
+          'printf \'%s\\n\' \'{"type":"thread.started","thread_id":"t"}\'',
+          'printf \'%s\\n\' \'{"type":"error","message":"You’ve hit your usage limit."}\'',
+          'printf \'%s\\n\' \'{"type":"turn.failed","error":{"message":"You’ve hit your usage limit."}}\'',
+          'exit 1',
+        ].join('\n'),
+      );
+      const { chmod } = await import('node:fs/promises');
+      await chmod(fake, 0o755);
+      process.env.PATH = `${root}:${path}`;
+      const outcome = await new CliRuntime({ runtime: 'cli', command: 'codex exec --json -' }).run(
+        task(root),
+        () => {},
+      );
+      expect(outcome).toMatchObject({ stop: 'error', error: 'You’ve hit your usage limit.' });
+    } finally {
+      process.env.PATH = path;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps plain text, with no usage', () => {

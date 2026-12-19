@@ -252,6 +252,17 @@ For mobile, the default device is the booted simulator or the running emulator.
 
 The explorer's first load of a web app's page has 30 seconds, or the session stops as an infrastructure failure. A dev server that builds the app when the first page asks for it, such as Metro for Expo web or a cold Vite server, can take longer: set `connect.loadTimeoutMs` to the time it needs, for example `180000`. The limit covers only that first load; setup's `readyWhen` and `timeoutMs` cover the server's start.
 
+An app whose only sign-in is a third-party one, such as Discord or Google, cannot be signed in by the explorer. Start the browser with a session instead: `connect.cookies` sets cookies by name for the connect URL's origin, and `connect.storageState` is the path of a Playwright storage state file (cookies and local storage). Both can use setup captures as `${NAME}`, so a session minted by a setup command never sits in the file. An app that serves HTTPS on a loopback address with a self-signed certificate needs `connect.acceptSelfSignedCertificate: true`; Bugpatrol scopes the exception to loopback hosts (`--allow-insecure-localhost`) so remote HTTPS resources still require valid certificates, and refuses the setting unless `connect.url` and every `connect.allowedOrigins` entry is `localhost`, `127.0.0.1` or `[::1]`.
+
+```yaml
+app:
+  connect:
+    url: https://localhost:8443
+    acceptSelfSignedCertificate: true
+    cookies:
+      __Host-session: ${SESSION}
+```
+
 A web `url` with a query, such as `/test/login?token=${TOKEN}`, is taken as a sign-in hand-off: its page stores the session and then sends the app on by itself. Bugpatrol waits up to 15 seconds for the page to leave that URL before anything acts, because an action that loads a page first, such as the `open` that starts many routines, cuts the sign-in short. A URL with a query that never moves on costs that wait once per session.
 
 ### Connect for Electron

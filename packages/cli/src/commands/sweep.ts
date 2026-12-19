@@ -96,6 +96,8 @@ export async function runSweepCommand(
       (value) => vars.redact(value) as string,
       resolve(root, config.app.source),
       app.contract,
+      undefined,
+      root,
     );
     if (!(driver instanceof ApiDriver)) throw new ConfigError('bugpatrol sweep needs the api driver');
     await driver.connect();

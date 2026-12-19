@@ -7,7 +7,7 @@ import { serveTools } from '../mcp-server.js';
 import type { EventSink, RoleOutcome, RoleTask, Runtime } from '../types.js';
 import { firstLine } from './model.js';
 import { opencodeCommand } from './opencode.js';
-import { commandProgram, isOpencode } from './program.js';
+import { commandProgram, isCodex, isOpencode } from './program.js';
 
 type CliUse = Extract<RoleRuntime, { runtime: 'cli' }>;
 
@@ -17,8 +17,8 @@ function quote(value: string): string {
 
 type Parsed = { text: string; tokens?: TokenUsage; model?: string; error?: string };
 
-/** Which CLI wrote the stream, when known. Only opencode gets its events parsed. */
-export type CliFlavor = 'opencode' | undefined;
+/** Which CLI wrote the stream, when known. Codex errors and opencode events have their own shapes. */
+export type CliFlavor = 'opencode' | 'codex' | undefined;
 
 function startsLikeJson(line: string): boolean {
   return line.trimStart().startsWith('{');
@@ -57,6 +57,11 @@ type ClaudeResult = {
   total_cost_usd?: unknown;
   modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>;
   origin?: { kind?: string };
+};
+
+type CodexEvent = ClaudeResult & {
+  message?: string;
+  error?: { message?: string };
 };
 
 function claudeSummary(claude: ClaudeResult, tokens: TokenUsage | undefined): Parsed {
@@ -152,16 +157,26 @@ export function parseCliOutput(stdout: string, flavor: CliFlavor): Parsed {
   let tokens: TokenUsage | undefined;
   let events = 0;
   const text: string[] = [];
+  const errors: string[] = [];
   const lines = trimmed.split('\n');
   if (flavor === 'opencode') return parseStructuredEvents(lines);
   const results: ClaudeResult[] = [];
   for (const line of lines) {
     if (startsLikeJson(line)) {
       try {
-        const event = JSON.parse(line) as ClaudeResult;
+        const event = JSON.parse(line) as CodexEvent;
         events++;
         if (event.type === 'result') results.push(event);
-        if (event.type === 'turn.completed') tokens = addUsage(tokens, usageFrom(event.usage));
+        if (event.type === 'turn.completed') {
+          tokens = addUsage(tokens, usageFrom(event.usage));
+          // Codex emits `error` for retried connection failures too; a completed
+          // turn means those errors were transient.
+          errors.length = 0;
+        }
+        if (flavor === 'codex' && (event.type === 'error' || event.type === 'turn.failed')) {
+          const message = event.message ?? event.error?.message;
+          if (message && !errors.includes(message)) errors.push(message);
+        }
       } catch {
         /* a text line that starts with a brace */
       }
@@ -170,7 +185,11 @@ export function parseCliOutput(stdout: string, flavor: CliFlavor): Parsed {
     if (shown) text.push(shown);
   }
   if (results[0]) return parseClaudeStream(results[0], results);
-  return { text: events ? text.join('\n') : trimmed, tokens };
+  return {
+    text: events ? text.join('\n') : trimmed,
+    tokens,
+    ...(errors.length > 0 ? { error: errors.join('\n') } : {}),
+  };
 }
 
 /** A CLI gets the same tools over local MCP and a prompt on stdin and disk. */
@@ -181,7 +200,7 @@ export class CliRuntime implements Runtime {
   constructor(private readonly use: CliUse) {
     const program = commandProgram(use.command);
     this.label = `cli:${program ?? 'shell'}`;
-    this.flavor = program && isOpencode(program) ? 'opencode' : undefined;
+    this.flavor = program && isOpencode(program) ? 'opencode' : program && isCodex(program) ? 'codex' : undefined;
   }
 
   async run(task: RoleTask, emit: EventSink): Promise<RoleOutcome> {

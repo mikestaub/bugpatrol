@@ -20,15 +20,15 @@ The highest-value detectors in the product: deterministic, free, and they catch 
 | Detector | Rule id | Signal | Catches |
 | -------- | ------- | ------ | ------- |
 | Occlusion | `layout/occlusion` | Interactive element covered at its centre (`elementFromPoint`). An element scrolled out of its scroll box is not judged | "The button does nothing" bugs |
-| Overlap | `layout/overlap` | Interactive/text boxes intersecting unexpectedly | Broken nav bars, colliding tooltips |
-| Overflow / clipping | `layout/overflow` | `scrollWidth > clientWidth` under `overflow: hidden` | Truncated labels, text out of a card |
+| Overlap | `layout/overlap` | Interactive/text boxes intersecting unexpectedly; a wrapped inline element by its line boxes | Broken nav bars, colliding tooltips |
+| Overflow / clipping | `layout/overflow` | `scrollWidth > clientWidth` under `overflow: hidden`, except a 1px visually-hidden box | Truncated labels, text out of a card |
 | Off-viewport | `layout/off-viewport` | Was visible in the baseline, now outside the viewport | Layout-shift regressions |
 | Zero-size interactive | `layout/zero-size-interactive` | Clickable element with a ~zero box | Invisible buttons, unclickable links |
 | Unexpected horizontal scroll | `layout/horizontal-scroll` | Page scrolls sideways where the baseline did not | Fixed-width breakage, usually mobile |
 | Layout shift vs baseline | `layout/shift-versus-baseline` | Element moved beyond a threshold with no content change | Grid and alignment regressions |
 | Contrast | `usability/contrast` | Computed contrast below WCAG AA | Unreadable text, grey-on-grey |
-| Tap-target size | `usability/tap-target` | Interactive target below 24×24 CSS px | Mobile usability defects |
-| Broken imagery | `rendering/broken-imagery` | Failed load, zero natural size | Missing assets, placeholder leaks |
+| Tap-target size | `usability/tap-target` | Interactive target below 24×24 CSS px, except a link in a sentence (WCAG 2.5.8) | Mobile usability defects |
+| Broken imagery | `rendering/broken-imagery` | Failed load, zero natural size; images the gate blocked are named in the report notes instead | Missing assets, placeholder leaks |
 | Unstyled content | `rendering/unstyled-content` | No stylesheet applied | A stylesheet failed to load |
 | Console errors | `runtime/console-errors` | **New** errors versus baseline | JS failures leaving the UI half-working |
 

@@ -25,10 +25,12 @@ const PRESETS: Record<CliAgent, { tools: string; fixer: string }> = {
   // `--ignore-user-config` keeps the operator's own `config.toml` out of the session, so none of their MCP servers
   // load beside the Bugpatrol one (a signed-in server would be reachable from an agent reading pull request
   // content); the login still comes from `CODEX_HOME`. A model is chosen with `-m` in a `command`.
+  // `approval_policy=never` replaces the default prompt-only policy that `--ignore-user-config` would otherwise leave
+  // in place: `codex exec` cannot answer a human prompt and exits before using the already-approved Bugpatrol tools.
   // `--approve-for-me` is the codex auto mode, in the workspace-write sandbox.
   codex: {
     tools:
-      'codex exec --json --skip-git-repo-check --ignore-user-config -c mcp_servers.bugpatrol.url={mcpUrl} -c mcp_servers.bugpatrol.default_tools_approval_mode=approve -',
+      'codex exec --json --skip-git-repo-check --ignore-user-config -c approval_policy=never -c mcp_servers.bugpatrol.url={mcpUrl} -c mcp_servers.bugpatrol.default_tools_approval_mode=approve -',
     fixer: 'codex exec --json --skip-git-repo-check --approve-for-me -',
   },
   // Print mode approves tool calls on its own. The inline config gives kimi

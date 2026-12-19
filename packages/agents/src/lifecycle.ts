@@ -10,10 +10,7 @@ import {
   startReadOnlyProxy,
   WriteLog,
 } from '@bugpatrol/drivers';
-import type { Vars } from './vars.js';
-
-/** A secret capture shorter than this also matches ordinary numbers and words of the app's output. */
-const SHORT_SECRET = 6;
+import { SHORT_SECRET, type Vars } from './vars.js';
 
 type Options = {
   root: string;

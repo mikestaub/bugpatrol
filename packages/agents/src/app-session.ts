@@ -56,6 +56,7 @@ export async function withAppSession<T>(options: SessionOptions, run: (driver: D
         source ?? resolve(root, config.app.source),
         app.contract,
         app.writes,
+        root,
         environment,
         vars.resolveDeclared.bind(vars),
       );

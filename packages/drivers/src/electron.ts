@@ -1,5 +1,4 @@
-import { isLoopback } from '@bugpatrol/contract';
-import { InfrastructureError } from '@bugpatrol/core';
+import { InfrastructureError, isLoopback } from '@bugpatrol/core';
 import { chromium, type Page } from 'playwright';
 import { guardBrowser, type ReadOnlyOptions } from './readonly.js';
 import { WebDriver } from './web.js';

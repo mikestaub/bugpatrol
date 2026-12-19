@@ -12,7 +12,7 @@ export const tapTarget: InvariantRule = {
   changeAware: false,
   evaluate(snapshot) {
     return visibleInteractive(snapshot.elements)
-      .filter((e) => e.box.width > 0 && e.box.height > 0)
+      .filter((e) => e.box.width > 0 && e.box.height > 0 && !e.inText)
       .filter((e) => e.box.width < MIN_TAP_TARGET_PX || e.box.height < MIN_TAP_TARGET_PX)
       .map((e) => ({
         ruleId: tapTarget.id,
@@ -77,7 +77,7 @@ export const brokenImagery: InvariantRule = {
   changeAware: false,
   evaluate(snapshot) {
     return snapshot.images
-      .filter((img) => !img.complete || img.naturalWidth === 0 || img.naturalHeight === 0)
+      .filter((img) => !img.blockedByGate && (!img.complete || img.naturalWidth === 0 || img.naturalHeight === 0))
       .map((img) => ({
         ruleId: brokenImagery.id,
         message: `The image at "${img.selector}" did not load, so a broken-image placeholder is showing instead.`,

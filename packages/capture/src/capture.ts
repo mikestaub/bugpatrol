@@ -4,8 +4,7 @@ import type { BugpatrolConfig, MaskConfig, ViewportConfig } from '@bugpatrol/cor
 import { sha256 } from '@bugpatrol/core';
 import { PROBE_SOURCE, type ScreenSnapshot } from '@bugpatrol/invariants';
 import type { Page } from 'playwright';
-import { assertNoFontFallback } from './browser.js';
-import { STABILITY_STYLESHEET } from './determinism.js';
+import { assertNoFontFallback, blockedByGate } from './browser.js';
 import { confirmContrastWithPixels } from './pixel-contrast.js';
 import { waitForStableFrame } from './stability-gate.js';
 
@@ -35,7 +34,7 @@ export async function captureScreen(
   request: CaptureRequest,
 ): Promise<CaptureOutput> {
   await page.goto(request.url, { waitUntil: 'load' });
-  await page.addStyleTag({ content: STABILITY_STYLESHEET });
+  await loadLazyImages(page, config.determinism.stabilityGate.timeoutMs);
 
   const missingFonts = await assertNoFontFallback(page, config.determinism.failOnFontFallback);
   const stability = await waitForStableFrame(page, config.determinism.stabilityGate);
@@ -79,11 +78,32 @@ export async function captureScreen(
     missingFonts,
     snapshot: {
       ...probe,
+      images: probe.images.map((img) => ({
+        ...img,
+        blockedByGate: img.src !== undefined && blockedByGate(page.context(), img.src),
+      })),
       screenId: request.screenId,
       viewport: { name: request.viewport.name, width: request.viewport.width, height: request.viewport.height },
       consoleErrors,
     },
   };
+}
+
+/**
+ * The screenshot is the whole page, but a lazy image only loads once it nears the viewport, so everything below the
+ * fold would be captured, and reported, as a broken image. Loading them first captures the page a reader scrolls.
+ */
+async function loadLazyImages(page: Page, timeoutMs: number): Promise<void> {
+  await page.evaluate((ms) => {
+    const loaded = Promise.all(
+      Array.from(document.querySelectorAll<HTMLImageElement>('img[loading="lazy"]'), (img) => {
+        img.loading = 'eager';
+        return img.decode().catch(() => undefined);
+      }),
+    );
+    // An image still pending after this is captured, and reported, as the broken image it is.
+    return Promise.race([loaded, new Promise((resolve) => setTimeout(resolve, ms))]);
+  }, timeoutMs);
 }
 
 async function resolveMasks(page: Page, masks: MaskConfig[], url: string) {

@@ -119,8 +119,9 @@ export async function isHealthy(config: BugpatrolConfig): Promise<boolean> {
 function bodyMentions(body: string, selector: string): boolean {
   const attr = selector.match(/^\[([a-zA-Z-]+)=([^\]]+)\]$/);
   if (attr) return body.includes(`${attr[1]}="${attr[2]!.replace(/["']/g, '')}"`);
-  if (selector.startsWith('#')) return body.includes(`id="${selector.slice(1)}"`);
-  if (selector.startsWith('.')) return body.includes(selector.slice(1));
+  // Only a bare id or class reads straight off the markup; a compound selector is left to the browser.
+  if (/^#[\w-]+$/.test(selector)) return body.includes(`id="${selector.slice(1)}"`);
+  if (/^\.[\w-]+$/.test(selector)) return body.includes(selector.slice(1));
   return true;
 }
 

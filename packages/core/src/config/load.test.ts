@@ -81,6 +81,22 @@ describe('parseConfig', () => {
     for (const platform of ['web', 'electron', 'api']) expect(() => app(platform)).not.toThrow();
   });
 
+  it('accepts a self-signed certificate only for a web app on loopback addresses', () => {
+    const web = (connect: Record<string, unknown>, platform = 'web') =>
+      parseConfig({ version: 1, app: { platform, connect: { acceptSelfSignedCertificate: true, ...connect } } });
+    expect(web({ url: 'https://localhost:3000' }).app.connect.acceptSelfSignedCertificate).toBe(true);
+    expect(web({ url: 'https://localhost:${PORT}' }).app.connect.acceptSelfSignedCertificate).toBe(true);
+    expect(
+      web({ url: 'https://localhost:${PORT}', allowedOrigins: ['https://127.0.0.1:${API_PORT}'] }).app.connect
+        .acceptSelfSignedCertificate,
+    ).toBe(true);
+    expect(() => web({ url: 'https://app.example.com' })).toThrow(/acceptSelfSignedCertificate/);
+    expect(() => web({ url: 'https://localhost:3000', allowedOrigins: ['https://accounts.example.com'] })).toThrow(
+      /acceptSelfSignedCertificate/,
+    );
+    expect(() => web({ url: 'https://localhost:3000' }, 'electron')).toThrow(/acceptSelfSignedCertificate/);
+  });
+
   it('rejects a deny glob that could never match, before the app starts', () => {
     const deny = (glob: string) =>
       parseConfig({ version: 1, app: { platform: 'web', connect: { url: 'http://127.0.0.1:3000', deny: [glob] } } });

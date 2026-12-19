@@ -2,14 +2,31 @@ import { describe, expect, it } from 'vitest';
 import { Vars } from './vars.js';
 
 describe('Vars', () => {
-  it('keeps inherited shell nesting metadata public without exempting arbitrary or configured secrets', () => {
-    expect(new Vars().setupRedactor({ SHLVL: '1', CHILD_SECRET: 'x' })('port 3011 x')).toBe(
-      'port 3011 {{CHILD_SECRET}}',
-    );
-    expect(new Vars().setupRedactor({ SHLVL: '01' })('secret 01')).toBe('secret {{SHLVL}}');
-    expect(new Vars().setupRedactor({ SHLVL: '1', CHILD_SECRET: '1' })('step 1')).toBe('step {{CHILD_SECRET}}');
-    const configured = new Vars(['SHLVL'], { SHLVL: '1' });
-    expect(configured.setupRedactor({ SHLVL: '1' })('secret 1')).toBe('secret {{SHLVL}}');
+  it('leaves short undeclared inherited environment flags unredacted while redacting credentials and declared secrets', () => {
+    const command = 'python3 -m http.server 3191 --bind 127.0.0.1';
+    expect(
+      new Vars().setupRedactor({
+        SHLVL: '1',
+        FLAG: '1',
+        COREPACK_ENABLE_AUTO_PIN: '0',
+        XDG_SESSION_ID: '2',
+        CI: 'true',
+        DEBUG: 'false',
+        CHILD_SECRET: 'tok-99',
+      })(`${command} tok-99`),
+    ).toBe(`${command} {{CHILD_SECRET}}`);
+
+    const configured = new Vars(['SHLVL', 'PIN'], { SHLVL: '1', PIN: '12' });
+    configured.set('CAPTURED_PIN', '3');
+    configured.setPublic('PUBLIC_ENV', 'public-value');
+    expect(
+      configured.setupRedactor({
+        SHLVL: '1',
+        PIN: '12',
+        PUBLIC_ENV: 'public-value',
+        INHERITED_TOKEN: 'secret-token-value',
+      })('1 12 3 public-value secret-token-value'),
+    ).toBe('{{SHLVL}} {{PIN}} {{CAPTURED_PIN}} public-value {{INHERITED_TOKEN}}');
   });
 
   it('resolves captures and allowlisted environment values', () => {

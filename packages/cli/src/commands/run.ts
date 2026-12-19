@@ -117,6 +117,8 @@ export async function runCommand(options: RunCommandOptions): Promise<RunResult>
 
   store.save();
   live.step('Evaluating findings');
+  const blocked = blockedImagesNote(captured);
+  if (blocked) notes.push(blocked);
 
   const result = await executeRun({
     root,
@@ -134,6 +136,19 @@ export async function runCommand(options: RunCommandOptions): Promise<RunResult>
 
   live.finished(result.run.id);
   return result;
+}
+
+/** Names the screens whose third-party images the gate blocked, since whether those images render went unchecked. */
+export function blockedImagesNote(
+  screens: Array<Pick<CapturedScreen, 'screenId' | 'viewport' | 'snapshot'>>,
+): string | undefined {
+  const counts = screens
+    .map((s) => ({ s, n: s.snapshot.images.filter((img) => img.blockedByGate).length }))
+    .filter(({ n }) => n > 0);
+  if (counts.length === 0) return undefined;
+  const total = counts.reduce((sum, { n }) => sum + n, 0);
+  const where = counts.map(({ s, n }) => `${s.screenId} at ${s.viewport} (${n})`).join(', ');
+  return `${total} third-party image(s) were blocked by determinism.blockThirdPartyRequests, so whether they render was not checked: ${where}.`;
 }
 
 /**

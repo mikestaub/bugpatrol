@@ -47,6 +47,33 @@ describe('evaluateAll', () => {
     expect(v.some((x) => x.ruleId === 'layout/overlap')).toBe(false);
   });
 
+  it('does not treat links wrapping onto shared lines as overlapping', () => {
+    // "a b" on line one, "b c" on line two: the bounding boxes cover each other, the text never does.
+    const first = el('#first', [0, 0, 300, 40], {
+      lineBoxes: [
+        { x: 200, y: 0, width: 100, height: 20 },
+        { x: 0, y: 20, width: 50, height: 20 },
+      ],
+    });
+    const second = el('#second', [60, 20, 80, 20]);
+    const v = evaluateAll(snapshot({ elements: [first, second] }));
+    expect(v.some((x) => x.ruleId === 'layout/overlap')).toBe(false);
+  });
+
+  it('exempts a link in a sentence from the tap-target size, as WCAG 2.5.8 does', () => {
+    const v = evaluateAll(
+      snapshot({ elements: [el('#inline', [0, 0, 60, 15], { inText: true }), el('#button', [0, 40, 60, 15])] }),
+    );
+    expect(v.filter((x) => x.ruleId === 'usability/tap-target').map((x) => x.selector)).toEqual(['#button']);
+  });
+
+  it('does not report screen-reader-only text as clipped', () => {
+    const hidden = el('.visually-hidden', [0, 0, 1, 1], { overflowHidden: true, scrollWidth: 180, clientWidth: 1 });
+    const card = el('.card', [0, 10, 100, 20], { overflowHidden: true, scrollWidth: 160, clientWidth: 100 });
+    const v = evaluateAll(snapshot({ elements: [hidden, card] }));
+    expect(v.filter((x) => x.ruleId === 'layout/overflow').map((x) => x.selector)).toEqual(['.card']);
+  });
+
   it('skips change-aware rules when there is no baseline', () => {
     // Otherwise the first run against any app produces an avalanche.
     const s = snapshot({ consoleErrors: ['TypeError: x is not a function'] });
@@ -71,6 +98,14 @@ describe('evaluateAll', () => {
     expect(
       evaluateAll(alreadyWide, { baseline: snapshot() }).some((x) => x.ruleId === 'layout/horizontal-scroll'),
     ).toBe(true);
+  });
+
+  it('does not report an image the gate blocked as broken', () => {
+    const image = { selector: 'img', naturalWidth: 0, naturalHeight: 0, complete: true };
+    const blocked = evaluateAll(snapshot({ images: [{ ...image, blockedByGate: true }] }));
+    expect(blocked.some((x) => x.ruleId === 'rendering/broken-imagery')).toBe(false);
+    const broken = evaluateAll(snapshot({ images: [image] }));
+    expect(broken.some((x) => x.ruleId === 'rendering/broken-imagery')).toBe(true);
   });
 
   it('orders violations with the most severe first', () => {

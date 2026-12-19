@@ -20,8 +20,10 @@ export const overlap: InvariantRule = {
         if (!intersects(a.box, b.box)) continue;
         // Nesting is normal -- a link inside a card is not an overlap bug.
         if (a.hitSelector === b.selector || b.hitSelector === a.selector) continue;
-        const overlapArea = intersectionArea(a.box, b.box);
-        const smaller = Math.min(area(a.box), area(b.box));
+        const aBoxes = a.lineBoxes ?? [a.box];
+        const bBoxes = b.lineBoxes ?? [b.box];
+        const overlapArea = sum(aBoxes.flatMap((p) => bBoxes.map((q) => intersectionArea(p, q))));
+        const smaller = Math.min(sum(aBoxes.map(area)), sum(bBoxes.map(area)));
         if (smaller === 0 || overlapArea / smaller < OVERLAP_TOLERANCE) continue;
         out.push({
           ruleId: overlap.id,
@@ -37,6 +39,10 @@ export const overlap: InvariantRule = {
   },
 };
 
+function sum(values: number[]): number {
+  return values.reduce((total, v) => total + v, 0);
+}
+
 export const overflow: InvariantRule = {
   id: 'layout/overflow',
   title: 'Content clipped or overflowing',
@@ -44,16 +50,20 @@ export const overflow: InvariantRule = {
   defaultSeverity: 'minor',
   changeAware: false,
   evaluate(snapshot) {
-    return snapshot.elements
-      .filter((e) => e.visible && e.overflowHidden && (e.scrollWidth ?? 0) > (e.clientWidth ?? 0) + 1)
-      .map((e) => ({
-        ruleId: overflow.id,
-        message: `Content inside "${e.selector}" is ${(e.scrollWidth ?? 0) - (e.clientWidth ?? 0)}px wider than its container and is being clipped, so part of the text is unreadable.`,
-        severity: 'minor' as const,
-        selector: e.selector,
-        region: e.box,
-        detail: { scrollWidth: e.scrollWidth ?? 0, clientWidth: e.clientWidth ?? 0 },
-      }));
+    return (
+      snapshot.elements
+        // A 1px clipped box is text kept for screen readers only (the visually-hidden pattern): it is clipped on purpose.
+        .filter((e) => e.visible && e.overflowHidden && (e.scrollWidth ?? 0) > (e.clientWidth ?? 0) + 1)
+        .filter((e) => e.box.width > 1 || e.box.height > 1)
+        .map((e) => ({
+          ruleId: overflow.id,
+          message: `Content inside "${e.selector}" is ${(e.scrollWidth ?? 0) - (e.clientWidth ?? 0)}px wider than its container and is being clipped, so part of the text is unreadable.`,
+          severity: 'minor' as const,
+          selector: e.selector,
+          region: e.box,
+          detail: { scrollWidth: e.scrollWidth ?? 0, clientWidth: e.clientWidth ?? 0 },
+        }))
+    );
   },
 };
 

@@ -28,7 +28,16 @@ export type ScreenSnapshot = {
     clientHeight: number;
     hasStylesheets: boolean;
   };
-  images: Array<{ selector: string; naturalWidth: number; naturalHeight: number; complete: boolean; alt?: string }>;
+  images: Array<{
+    selector: string;
+    naturalWidth: number;
+    naturalHeight: number;
+    complete: boolean;
+    alt?: string;
+    src?: string;
+    /** The gate blocked this image's request as third-party, so its absence says nothing about the app. */
+    blockedByGate?: boolean;
+  }>;
   consoleErrors: string[];
 };
 

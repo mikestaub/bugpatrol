@@ -57,6 +57,57 @@ describe('createDriver', () => {
     expect(createDriver(config, vars)).toMatchObject({ options: { loadTimeoutMs: 180_000 } });
   });
 
+  it('validates loopback addresses after setup captures before accepting a self-signed certificate', () => {
+    const config = bugpatrolConfigSchema.parse({
+      version: 1,
+      app: {
+        platform: 'web',
+        connect: {
+          url: 'https://${HOST}:${PORT}',
+          allowedOrigins: ['https://127.0.0.1:${API_PORT}'],
+          acceptSelfSignedCertificate: true,
+        },
+      },
+    });
+    const ok = createDriver(config, (value) =>
+      value.replace('${HOST}', 'localhost').replace('${PORT}', '8443').replace('${API_PORT}', '8444'),
+    );
+    expect(ok).toMatchObject({
+      options: {
+        url: 'https://localhost:8443',
+        allowedOrigins: ['https://127.0.0.1:8444'],
+        acceptSelfSignedCertificate: true,
+      },
+    });
+    const badHost = () =>
+      createDriver(config, (value) =>
+        value.replace('${HOST}', 'app.example.com').replace('${PORT}', '8443').replace('${API_PORT}', '8444'),
+      );
+    expect(badHost).toThrow(ConfigError);
+    expect(badHost).toThrow(/acceptSelfSignedCertificate/);
+  });
+
+  it('resolves relative connect.storageState against the project root', () => {
+    const config = bugpatrolConfigSchema.parse({
+      version: 1,
+      app: {
+        platform: 'web',
+        source: 'apps/web',
+        connect: { url: 'http://127.0.0.1:8081', storageState: '.bugpatrol/${STATE_FILE}' },
+      },
+    });
+    const driver = createDriver(
+      config,
+      (value) => value.replace('${STATE_FILE}', 'state.json'),
+      vars,
+      '/work/project/apps/web',
+      undefined,
+      undefined,
+      '/work/project',
+    );
+    expect(driver).toMatchObject({ options: { storageState: '/work/project/.bugpatrol/state.json' } });
+  });
+
   it('gives the web driver the first viewport with its scale factor, and the redaction', () => {
     const config = bugpatrolConfigSchema.parse({
       version: 1,

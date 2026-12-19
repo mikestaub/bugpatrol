@@ -146,7 +146,7 @@ describe.skipIf(process.env.BUGPATROL_E2E_MACOS !== '1' || process.platform !== 
         });
         expect(installed.code, installed.stderr).toBe(0);
         await vm.afterSetup({});
-        const driver = createDriver(config, (s) => s, undefined, undefined, undefined, undefined, vm);
+        const driver = createDriver(config, (s) => s, undefined, undefined, undefined, undefined, undefined, vm);
         try {
           await exercise(driver);
           await assertRefusal(vm);

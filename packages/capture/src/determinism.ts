@@ -36,6 +36,18 @@ html { -webkit-font-smoothing: antialiased; }
 `;
 
 /**
+ * Init script adopting STABILITY_STYLESHEET into every document. A constructed
+ * stylesheet is not subject to the page's Content-Security-Policy, so a site
+ * whose `style-src` forbids inline styles is stilled too, without bypassing
+ * the policy the gate's console check depends on.
+ */
+export const STABILITY_SCRIPT = `(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(${JSON.stringify(STABILITY_STYLESHEET)});
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+})()`;
+
+/**
  * Init script freezing time and randomness. Runs before any page script, so an
  * app that reads Date.now() at module scope still sees the frozen instant.
  *

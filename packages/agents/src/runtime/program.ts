@@ -13,3 +13,6 @@ export function commandProgram(command: string): string | undefined {
 export function isOpencode(program: string): boolean {
   return basename(program) === 'opencode';
 }
+export function isCodex(program: string): boolean {
+  return basename(program) === 'codex';
+}

@@ -5,7 +5,7 @@
       "entry": ["src/start.ts"]
     },
     "packages/drivers": {
-      "ignoreBinaries": ["adb"]
+      "ignoreBinaries": ["adb", "openssl"]
     },
     "packages/bugpatrol": {
       "entry": ["build.mjs"],

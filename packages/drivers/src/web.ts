@@ -35,6 +35,12 @@ export type WebOptions = {
   readOnly?: ReadOnlyOptions;
   /** How long the first page load may take, for a dev server that builds the app on its first request. */
   loadTimeoutMs?: number;
+  /** Cookies the browser starts with, set for the app's origin. */
+  cookies?: Record<string, string>;
+  /** A Playwright storage state file the browser starts with. */
+  storageState?: string;
+  /** Accept a self-signed HTTPS certificate: for an app on a loopback address. */
+  acceptSelfSignedCertificate?: boolean;
   /** The app's own window, by URL, when the app keeps other windows open beside it: no other page is driven. */
   window?: RegExp;
 };
@@ -98,21 +104,32 @@ export class WebDriver implements Driver {
     const headless = this.options.headless ?? true;
     // A headless browser draws nothing a patrol needs a GPU for, and on some
     // hosts the GPU process fails to start and every new page then hangs.
-    this.browser = await chromium.launch({ headless, args: headless ? ['--disable-gpu'] : [] });
+    // Self-signed certs are allowed only on loopback hosts via --allow-insecure-localhost
+    // instead of context-wide ignoreHTTPSErrors, so remote HTTPS resources keep TLS verification.
+    const args = [
+      ...(headless ? ['--disable-gpu'] : []),
+      ...(this.options.acceptSelfSignedCertificate ? ['--allow-insecure-localhost'] : []),
+    ];
+    this.browser = await chromium.launch({ headless, args });
     const { readOnly } = this.options;
     const { deviceScaleFactor, ...viewport } = this.options.viewport;
     this.context = await this.browser.newContext({
       viewport,
       deviceScaleFactor,
       reducedMotion: 'reduce',
+      ...(this.options.storageState ? { storageState: this.options.storageState } : {}),
       // A service worker's own requests bypass the routes that hold back writes.
       ...(readOnly ? { serviceWorkers: 'block' as const } : {}),
     });
     if (readOnly) await guardBrowser(this.context, readOnly);
     this.context.on('page', (page) => this.watch(page));
+    this.home = new URL(this.options.url);
+    const cookies = Object.entries(this.options.cookies ?? {});
+    if (cookies.length) {
+      await this.context.addCookies(cookies.map(([name, value]) => ({ name, value, url: this.home!.origin })));
+    }
     this.page = await this.context.newPage();
     this.watch(this.page);
-    this.home = new URL(this.options.url);
     const { url, loadTimeoutMs, redact = (value: string) => value } = this.options;
     // Playwright's message repeats the URL, which can carry a setup capture, so the
     // error is rebuilt from redacted text and keeps no cause.

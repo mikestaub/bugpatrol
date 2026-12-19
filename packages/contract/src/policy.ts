@@ -1,4 +1,12 @@
-import { type AppConfig, ConfigError, denyRule, type Endpoint, HTTP_METHODS, type HttpMethod } from '@bugpatrol/core';
+import {
+  type AppConfig,
+  ConfigError,
+  denyRule,
+  type Endpoint,
+  HTTP_METHODS,
+  type HttpMethod,
+  isLoopback,
+} from '@bugpatrol/core';
 import type { Contract, SkipReason } from './contract.js';
 import { matcher } from './match.js';
 
@@ -73,17 +81,6 @@ export function requestPolicy(contract: Contract, connect: PolicyConnect): Reque
       return { ok: true, ...(found ? { endpoint: found } : {}) };
     },
   };
-}
-
-/** A URL that does not parse, for example with a placeholder still in it, is not loopback. */
-export function isLoopback(url: string): boolean {
-  let hostname: string;
-  try {
-    ({ hostname } = new URL(url));
-  } catch {
-    return false;
-  }
-  return hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname);
 }
 
 /**

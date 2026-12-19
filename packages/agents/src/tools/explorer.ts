@@ -448,11 +448,26 @@ async function saveRoutine(
   description: string,
   screenId?: string,
   assertions = new Map<RoutineStep, Assertion[]>(),
-): Promise<{ routine: Routine; flattenedFrom?: number; warning?: string }> {
+  options: { requireSteps?: boolean } = {},
+): Promise<{ routine: Routine; flattenedFrom?: number; warning?: string } | { refused: string }> {
   const prior = await session.workspace.readRoutine(id);
   const now = new Date().toISOString();
   const trail = session.trail.slice(session.anchor.index);
   const sliced = trail.map((step) => (assertions.has(step) ? { ...step, assert: assertions.get(step) } : step));
+  const compactedSlice = compactSteps(sliced);
+  if (options.requireSteps && compactedSlice.length === 0) {
+    if (session.anchor.routineId === id) {
+      return {
+        refused: `nothing recorded since replaying ${id}; the routine was replayed, not walked, so ${id} was left unchanged.`,
+      };
+    }
+    if (session.anchor.routineId) {
+      return {
+        refused: `nothing recorded since ${session.anchor.routineId}; walk the steps before calling save_routine.`,
+      };
+    }
+    return { refused: 'no actions recorded since the last anchor; walk the steps before calling save_routine.' };
+  }
   let steps = sliced;
   let requires = session.anchor.routineId && session.anchor.routineId !== id ? [session.anchor.routineId] : [];
   const chain: Routine[] = [];
@@ -471,46 +486,58 @@ async function saveRoutine(
     steps = [...chain.slice(1).flatMap((routine) => routine.steps), ...steps];
   }
   const compacted = compactSteps(steps);
-  const kept = new Set(compacted);
-  const imported = new Map<RoutineStep, RoutineStep>();
-  if (flattenedFrom) {
-    for (const parent of chain.slice(1)) {
-      const originals = session.savedRoutineSteps.get(parent.id) ?? [];
-      parent.steps.forEach((step, index) => {
-        const original = originals[index];
-        if (original) imported.set(original, step);
-      });
-    }
+  if (options.requireSteps && compacted.length === 0) {
+    return { refused: 'no actions recorded since the last anchor; walk the steps before calling save_routine.' };
   }
-  const inSlice = new Set(trail);
-  const inRoutine = new Set(trail.filter((_, index) => kept.has(sliced[index]!)));
-  // Saved over the routine that it continues, the routine no longer holds what came before this slice.
   const replaces = session.anchor.routineId === id;
-  session.keepErrors((step) => {
-    if (step && imported.has(step)) return kept.has(imported.get(step)!);
-    return step && inSlice.has(step) ? inRoutine.has(step) : !replaces;
-  });
+  const preservePrior =
+    replaces &&
+    compactedSlice.length === 0 &&
+    prior !== undefined &&
+    (prior.steps.length > 0 || (prior.requires?.length ?? 0) > 0);
+  const savedSteps = preservePrior ? prior.steps : compacted;
+  const savedRequires = preservePrior ? (prior.requires ?? []) : requires;
+  if (!preservePrior) {
+    const kept = new Set(compacted);
+    const imported = new Map<RoutineStep, RoutineStep>();
+    if (flattenedFrom) {
+      for (const parent of chain.slice(1)) {
+        const originals = session.savedRoutineSteps.get(parent.id) ?? [];
+        parent.steps.forEach((step, index) => {
+          const original = originals[index];
+          if (original) imported.set(original, step);
+        });
+      }
+    }
+    const inSlice = new Set(trail);
+    const inRoutine = new Set(trail.filter((_, index) => kept.has(sliced[index]!)));
+    // Saved over the routine that it continues, the routine no longer holds what came before this slice.
+    session.keepErrors((step) => {
+      if (step && imported.has(step)) return kept.has(imported.get(step)!);
+      return step && inSlice.has(step) ? inRoutine.has(step) : !replaces;
+    });
+    session.savedRoutineSteps.set(
+      id,
+      compacted.map((step) => {
+        const trailIndex = sliced.indexOf(step);
+        if (trailIndex >= 0) return trail[trailIndex]!;
+        return [...imported].find(([, saved]) => saved === step)?.[0] ?? step;
+      }),
+    );
+  }
   const routine: Routine = {
     version: 1,
     id,
     description,
     platform: session.config.app.platform,
-    requires,
-    steps: compacted,
+    requires: savedRequires,
+    steps: savedSteps,
     screenId,
     expect: endState(session),
     createdAt: prior?.createdAt ?? now,
     updatedAt: now,
   };
   await session.workspace.saveRoutine(routine);
-  session.savedRoutineSteps.set(
-    id,
-    compacted.map((step) => {
-      const trailIndex = sliced.indexOf(step);
-      if (trailIndex >= 0) return trail[trailIndex]!;
-      return [...imported].find(([, saved]) => saved === step)?.[0] ?? step;
-    }),
-  );
   session.anchor = { routineId: id, index: session.trail.length };
   const warning = portabilityWarning(routine, session.root);
   if (warning) session.emit({ kind: 'error', summary: warning });
@@ -1390,7 +1417,8 @@ export function explorerTools(
         const previous = session.lastScreenId;
         const edge = transition(session, id);
         const routineId = `screen-${id}`;
-        const { warning } = await saveRoutine(session, routineId, description, id);
+        const saved = await saveRoutine(session, routineId, description, id);
+        const warning = 'warning' in saved ? saved.warning : undefined;
         await session.workspace.upsertScreen({
           id,
           name,
@@ -1484,7 +1512,9 @@ export function explorerTools(
         const assertions = stepAssertions(session, input.assert);
         if (typeof assertions === 'string') return { ...text(`Not saved: ${assertions}.`), isError: true };
         const description = arg(input, 'description');
-        const { routine, flattenedFrom, warning } = await saveRoutine(session, id, description, undefined, assertions);
+        const saved = await saveRoutine(session, id, description, undefined, assertions, { requireSteps: true });
+        if ('refused' in saved) return { ...text(`Not saved: ${saved.refused}`), isError: true };
+        const { routine, flattenedFrom, warning } = saved;
         return text(
           `Saved ${routine.id} (requires ${routine.requires?.join(', ') || 'none'}, ${routine.steps.length} steps${flattenedFrom ? `, flattened from a chain of ${flattenedFrom}` : ''}).${warning ? ` Warning: ${warning}` : ''}`,
         );

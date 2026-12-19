@@ -5,6 +5,9 @@ import { MODEL_KEYS } from '@bugpatrol/decide';
 
 const credentials = new Set([...Object.values(MODEL_KEYS), 'GH_TOKEN', 'GITHUB_TOKEN']);
 
+/** Values shorter than this match ordinary flags, ports, and words in setup output. */
+export const SHORT_SECRET = 6;
+
 const placeholder = /\{\{([A-Za-z_][A-Za-z_0-9]*)(\|missing)?\}\}|\$\{([A-Za-z_][A-Za-z_0-9]*)\}/g;
 
 /**
@@ -183,9 +186,11 @@ export class Vars {
     const names = new Map<string, string>();
     for (const [name, secret] of this.secretEntries()) names.set(secret, name);
     for (const [name, secret] of Object.entries(env)) {
-      // Shell nesting levels are public metadata. Explicitly registered values above still win.
-      if (name === 'SHLVL' && secret !== undefined && /^(?:0|[1-9][0-9]*)$/.test(secret)) continue;
-      if (secret && !names.has(secret)) names.set(secret, name);
+      // Short undeclared environment values are flags, counts, or ports rather than credentials.
+      // Explicitly declared secrets, setup captures, and config variables above still win.
+      if (!secret || secret.length < SHORT_SECRET) continue;
+      if (this.publicValues.get(name) === secret) continue;
+      if (!names.has(secret)) names.set(secret, name);
     }
     const patterns = [...names.keys()].sort((a, b) => b.length - a.length);
     if (patterns.length === 0) return (text) => text;

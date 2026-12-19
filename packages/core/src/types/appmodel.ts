@@ -12,6 +12,11 @@ export type ElementRef = {
 export type ElementGeometry = {
   selector: string;
   box: { x: number; y: number; width: number; height: number };
+  /**
+   * The line boxes of an inline element that wraps onto more than one line. Its `box` then spans every line, so it
+   * covers neighbours on those lines that the text itself never touches.
+   */
+  lineBoxes?: Array<{ x: number; y: number; width: number; height: number }>;
   visible: boolean;
   /**
    * Takes part in rendering at all. False for display:none on the element or an
@@ -19,6 +24,11 @@ export type ElementGeometry = {
    */
   rendered?: boolean;
   interactive: boolean;
+  /**
+   * An inline element inside a run of text, such as a link in a sentence. WCAG 2.5.8 exempts these from the target
+   * size, because the line height sets their size.
+   */
+  inText?: boolean;
   zIndex: number;
   /** Result of document.elementFromPoint at the box centre -- drives occlusion. */
   hitSelector?: string;

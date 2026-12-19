@@ -934,10 +934,10 @@ describe('pull request review', { timeout: 30_000 }, () => {
     const f = await fixture();
     vi.stubEnv('SYNTHETIC_INHERITED_SECRET', 'synthetic-credential-inherited');
     vi.stubEnv('SYNTHETIC_DECLARED_SECRET', 'split-test-value');
-    for (const [name, value] of Object.entries(process.env)) {
-      if (value === '1' || value === '2' || value === '3') vi.stubEnv(name, undefined);
-    }
     vi.stubEnv('SHLVL', '1');
+    vi.stubEnv('FLAG', '1');
+    vi.stubEnv('COREPACK_ENABLE_AUTO_PIN', '0');
+    vi.stubEnv('XDG_SESSION_ID', '2');
     try {
       const config = parseConfig({
         version: 1,
