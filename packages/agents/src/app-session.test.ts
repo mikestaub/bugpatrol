@@ -297,3 +297,33 @@ it('stops a host setup command on timeout even if it ignores normal termination'
   await expect(withAppSession(options, vi.fn())).rejects.toThrow('Setup command');
   expect(events).toEqual(['provision', 'teardown', 'dispose']);
 });
+
+it.each([
+  { record: true, fails: '', platform: 'desktop', calls: ['start', 'explore', 'stop'] },
+  { record: true, fails: 'start', platform: 'desktop', calls: ['start', 'explore'] },
+  { record: true, fails: 'stop', platform: 'desktop', calls: ['start', 'explore', 'stop'] },
+  { record: true, fails: 'explore', platform: 'desktop', calls: ['start', 'explore', 'stop'] },
+  { record: true, fails: '', platform: 'web', calls: ['explore'] },
+  { record: false, fails: '', platform: 'desktop', calls: ['explore'] },
+] as const)('records a desktop session when asked (record=$record, $platform, failing=$fails)', async (row) => {
+  const root = await project();
+  const { options, events } = fixture();
+  options.config.agents.explorer.record = row.record;
+  options.config.app.platform = row.platform;
+  const step = async (name: 'start' | 'explore' | 'stop') => {
+    events.push(name);
+    if (row.fails === name) throw new Error(`${name} broke`);
+  };
+  const driver = options.createDriver();
+  driver.startRecording = () => step('start');
+  driver.stopRecording = async (name) => {
+    await step('stop');
+    return `${name}.mp4`;
+  };
+  const session = await new Workspace(root).startSession('explorer');
+  const emit = vi.fn();
+  const result = await exploreApp({ ...options, root, emit }, session, () => step('explore'));
+  expect(events.filter((name) => ['start', 'explore', 'stop'].includes(name))).toEqual(row.calls);
+  // A broken recording is not a broken session: only a broken exploration is.
+  expect(JSON.stringify(result).includes('broke')).toBe(row.fails === 'explore');
+});

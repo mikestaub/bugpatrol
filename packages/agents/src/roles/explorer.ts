@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { ConfigError, type Endpoint, type Persona, paths, type SessionSummary } from '@bugpatrol/core';
 import { ApiDriver, AppStartupCrashError } from '@bugpatrol/drivers';
 import { withAppSession } from '../app-session.js';
@@ -154,7 +154,7 @@ export async function exploreApp(
       },
       async (driver) => {
         active = makeSession(driver);
-        await explore(active);
+        await withRecording(active, explore);
       },
     );
   } catch (error) {
@@ -170,6 +170,40 @@ export async function exploreApp(
   }
   if (!active) throw new Error('App session ended before exploration');
   return active.finishExploration();
+}
+
+/**
+ * Keeps a video of the session when the team asks for one. A recording that
+ * fails costs only the recording: the screenshots stay.
+ */
+async function withRecording(session: AgentSession, explore: (session: AgentSession) => Promise<void>): Promise<void> {
+  if (!session.config.agents.explorer.record) return explore(session);
+  const { driver, root } = session;
+  const name = join(paths.session(root, session.sessionId, session.config.profile), 'recording');
+  const failed = (error: unknown) =>
+    session.emit({ kind: 'error', summary: `Could not record the session: ${String(error).split('\n')[0]}` });
+  let recording = false;
+  try {
+    // A web recording keeps every frame in memory and an Android one stops after 3 minutes.
+    if (session.config.app.platform !== 'desktop') throw new Error('Only desktop apps can record a session');
+    if (!driver?.startRecording) throw new Error('This driver cannot record');
+    await driver.startRecording();
+    recording = true;
+  } catch (error) {
+    failed(error);
+  }
+  try {
+    await explore(session);
+  } finally {
+    if (recording) {
+      try {
+        const file = await driver!.stopRecording!(name);
+        session.emit({ kind: 'setup', summary: `Saved the session video to ${relative(root, file)}` });
+      } catch (error) {
+        failed(error);
+      }
+    }
+  }
 }
 
 /** Runs the app-facing role with its shared QA instructions and current map. */

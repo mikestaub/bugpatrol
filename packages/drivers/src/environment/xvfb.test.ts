@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { parseConfig } from '@bugpatrol/core';
 import { expect, it, vi } from 'vitest';
 import { createEnvironment } from './factory.js';
+import { killLeftovers } from './leftovers.js';
 import { XvfbEnvironment } from './xvfb.js';
+
+vi.mock('./leftovers.js', () => ({ killLeftovers: vi.fn(async () => {}) }));
 
 // Exercise the real command, filesystem and cleanup paths without a display server.
 vi.mock('../cua/isolation.js', () => ({
@@ -45,6 +48,8 @@ it('runs in the provisioned display, copies into the private directory and dispo
     expect(await readFile(result.stdout, 'utf8')).toBe('data');
     await desktop.dispose();
     await expect(readFile(result.stdout)).rejects.toMatchObject({ code: 'ENOENT' });
+    // Leftover processes are stopped first, so none writes while the directory goes.
+    expect(killLeftovers).toHaveBeenCalledWith(result.stdout.replace('/input', ''));
   } finally {
     vi.unstubAllEnvs();
     await desktop.dispose();

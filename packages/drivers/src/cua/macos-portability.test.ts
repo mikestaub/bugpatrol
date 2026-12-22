@@ -1,4 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { InfrastructureError } from '@bugpatrol/core';
 import { PNG } from 'pngjs';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -40,6 +43,8 @@ function fixture(options: Partial<CuaOptions> = {}, platform: Environment['platf
     pid: undefined as number | undefined,
     abort: false,
     lost: false,
+    directory: '/tmp/probe',
+    recording: {} as Record<string, unknown>,
   };
   let transport: EnvironmentTransport['transport'];
   const environment: Environment = {
@@ -115,11 +120,13 @@ function fixture(options: Partial<CuaOptions> = {}, platform: Environment['platf
                 ? { pid: 7, name: 'Probe' }
                 : name === 'list_windows'
                   ? { windows: fake.windows }
-                  : {},
+                  : name === 'start_recording'
+                    ? fake.recording
+                    : {},
           });
         },
       };
-      return { transport, directory: '/tmp/probe', remove: async () => transport.close() };
+      return { transport, directory: fake.directory, remove: async () => transport.close() };
     },
   };
   const driver = new CuaDriver(
@@ -357,4 +364,74 @@ it('uses visible points instead of accessibility presses for persona clicks', as
   fake.windows.push({ ...parent, title: 'Sheet', window_id: 12, parent_window_id: 9 });
   expect((await driver.act({ kind: 'press', key: 'Return' })).ok).toBe(false);
   expect(requests('press_key')).toHaveLength(0);
+});
+
+it('records the private display through Cua and keeps only the video', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bugpatrol-recording-'));
+  const { driver, fake, requests } = fixture({}, 'linux');
+  fake.directory = root;
+  await driver.connect();
+  await driver.startRecording();
+  await expect(driver.startRecording()).rejects.toThrow('already running');
+  expect(requests('start_recording')).toEqual([
+    { output_dir: join(root, 'recording'), record_video: true, include_accessibility_tree: false },
+  ]);
+  await mkdir(join(root, 'recording'));
+  await writeFile(join(root, 'recording', 'recording.mp4'), 'video');
+  const file = await driver.stopRecording(join(root, 'session'));
+  expect(file).toBe(join(root, 'session.mp4'));
+  expect(await readFile(file, 'utf8')).toBe('video');
+  expect(requests('stop_recording')).toHaveLength(1);
+  await expect(driver.stopRecording('again')).rejects.toThrow('No recording');
+  await rm(root, { recursive: true, force: true });
+});
+
+it('does not record a macOS guest, whose files stay in the guest', async () => {
+  const { driver, requests } = fixture();
+  await driver.connect();
+  await expect(driver.startRecording()).rejects.toThrow('macOS guest');
+  expect(requests('start_recording')).toEqual([]);
+});
+
+it('reports why Cua could not start the video, and leaves no recording running', async () => {
+  const { driver, fake, requests } = fixture({}, 'linux');
+  fake.recording = { video_active: false, last_error: 'ffmpeg exited' };
+  await driver.connect();
+  await expect(driver.startRecording()).rejects.toThrow('ffmpeg exited');
+  expect(requests('stop_recording')).toHaveLength(1);
+  await expect(driver.stopRecording('never')).rejects.toThrow('No recording');
+});
+
+it('asks Cua for structured elements on Linux too', async () => {
+  const { driver, requests } = fixture({}, 'linux');
+  await driver.connect();
+  expect(requests('get_window_state')[0]).toMatchObject({ tree_format: 'elements' });
+});
+
+it('acts by position on an element that Cua names no role for', async () => {
+  const { driver, fake, requests } = fixture({}, 'linux');
+  const element = (row: number, label: string, role: string, x: number) => ({
+    element_token: `s00000001:${row}`,
+    role,
+    label,
+    actions: ['click'],
+    screenshot_frame: { x, y: 10, w: 20, h: 10 },
+  });
+  fake.state.elements = [element(1, 'Commit', '', 10), element(2, 'Far', '', 500), element(3, 'Name', 'entry', 40)];
+  await driver.connect();
+  const ref = async (name: string) => (await driver.observe()).elements.find((e) => e.name === name)!.ref;
+  expect((await driver.observe()).elements[0]).toMatchObject({ role: 'unnamed', interactive: true });
+  expect(await driver.act({ kind: 'tap', ref: await ref('Commit') })).toMatchObject({ ok: true });
+  expect(await driver.act({ kind: 'scroll', direction: 'down', ref: await ref('Commit') })).toMatchObject({ ok: true });
+  expect(await driver.act({ kind: 'tap', ref: await ref('Far') })).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('off-screen'),
+  });
+  expect(await driver.act({ kind: 'tap', ref: await ref('Name') })).toMatchObject({ ok: true });
+  const [byPlace, byHandle, ...rest] = requests('click');
+  expect(rest).toEqual([]);
+  expect(byPlace).toMatchObject({ x: 20, y: 15 });
+  expect(byPlace).not.toHaveProperty('element_token');
+  expect(byHandle).toMatchObject({ element_token: 's00000001:3' });
+  expect(requests('scroll')).toMatchObject([{ x: 20, y: 15 }]);
 });

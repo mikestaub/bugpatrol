@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { type AppConfig, InfrastructureError, onPath } from '@bugpatrol/core';
 import { accessibilityPrograms, createIsolatedDisplay, isolatedTransport } from '../cua/isolation.js';
+import { killLeftovers } from './leftovers.js';
 import { runStep } from './run-step.js';
 import type { Environment, EnvironmentRunResult, EnvironmentRunStep, EnvironmentTransportOptions } from './types.js';
 
@@ -162,7 +163,11 @@ export class XvfbEnvironment implements Environment {
         child.stdin?.end();
       });
     }
-    if (this.directory) await rm(this.directory, { recursive: true, force: true });
+    if (this.directory) {
+      await killLeftovers(this.directory);
+      // A killed process can take a moment to stop writing.
+      await rm(this.directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
     this.directory = undefined;
   }
 }

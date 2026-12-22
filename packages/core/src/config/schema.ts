@@ -617,6 +617,8 @@ export const agentsSchema = z
         ...roleBase,
         use: runtimeFor('explorer', { runtime: 'model' }),
         personas: z.strictObject({ mode: z.enum(['all', 'rotate']).default('all') }).optional(),
+        /** Desktop apps: save `recording.mp4` in the folder of each explore and patrol session. Needs ffmpeg. */
+        record: z.boolean().default(false),
         /** Full coverage needs many actions: one step is one tool call. */
         maxSteps: z.number().int().positive().default(150),
       })

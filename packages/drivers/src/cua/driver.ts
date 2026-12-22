@@ -1,3 +1,5 @@
+import { copyFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ConfigError, InfrastructureError, type Locator, sha256 } from '@bugpatrol/core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -18,6 +20,7 @@ import {
   WindowLostError,
   windowLost,
 } from '../types.js';
+import { hasFfmpeg } from '../video.js';
 import { Control } from './control.js';
 import { isolatedTransport } from './isolation.js';
 import { panel, reportProcess } from './macos.js';
@@ -89,6 +92,17 @@ export type CuaOptions = {
   writes?: WriteLog;
 };
 
+/** The role of an element that Cua names none for, as with AccessKit apps on Linux. A locator needs one. */
+const UNNAMED_ROLE = 'unnamed';
+
+/** What an action is aimed at, and the size of the capture that showed it. */
+type Resolved = {
+  element?: UiElement;
+  locator?: Locator;
+  accessibilityOnly?: boolean;
+  viewport?: Observation['viewport'];
+};
+
 /** Scoped to the app and its transient windows in the private desktop. */
 export class CuaDriver implements Driver {
   readonly platform = 'desktop' as const;
@@ -112,6 +126,7 @@ export class CuaDriver implements Driver {
     return this.environment?.bundleId ?? this.options.bundleId;
   }
   private appPid?: number;
+  private recordingDir?: string;
   private lastObservation?: Observation;
   private observedVersion = -1;
   private diagnostics = '';
@@ -449,7 +464,8 @@ export class CuaDriver implements Driver {
       pid: this.target.pid,
       window_id: this.target.window_id,
       include_accessibility_tree: tree,
-      ...(this.mac && { tree_format: 'elements' }),
+      // Without this Cua answers with text only, on Linux as on macOS.
+      tree_format: 'elements',
       max_elements: this.options.maxElements ?? 300,
       max_image_dimension: this.options.maxImageDimension ?? 0,
       timeout_ms: 5000,
@@ -486,7 +502,7 @@ export class CuaDriver implements Driver {
           ? 'textbox'
           : element.role === 'AXButton'
             ? 'button'
-            : element.role;
+            : element.role || UNNAMED_ROLE;
       return [
         {
           ref: element.element_token,
@@ -562,9 +578,7 @@ export class CuaDriver implements Driver {
     else await this.input('press_key', { key: keys[0] });
   }
 
-  private async resolve(
-    action: Extract<DriverAction, { kind: 'tap' | 'type' | 'scroll' }>,
-  ): Promise<{ element?: UiElement; locator?: Locator; accessibilityOnly?: boolean }> {
+  private async resolve(action: Extract<DriverAction, { kind: 'tap' | 'type' | 'scroll' }>): Promise<Resolved> {
     const previous = action.ref
       ? this.lastObservation?.elements.find((element) => element.ref === action.ref)
       : undefined;
@@ -602,18 +616,25 @@ export class CuaDriver implements Driver {
     if ((this.options.visibleOnly || this.persona) && framed && outside)
       throw new Error('Refused off-screen target outside the visible window');
     if (this.persona && !framed) throw new Error('Refused accessibility-only target without a visible frame');
-    return { element, locator, accessibilityOnly: !framed || outside };
+    return { element, locator, accessibilityOnly: !framed || outside, viewport: fresh.viewport };
   }
 
-  private async click(element: UiElement) {
-    if (!this.persona) return this.input('click', { element_token: element.ref });
-    // A physical click hits the foreground modal even when the accessibility tree includes its parent.
-    const { x, y, width, height } = element.box;
-    const { viewport } = this.lastObservation!;
-    await this.input('click', {
-      x: Math.floor((Math.max(0, x) + Math.min(viewport.width, x + width)) / 2),
-      y: Math.floor((Math.max(0, y) + Math.min(viewport.height, y + height)) / 2),
-    });
+  /**
+   * How to address an element: by its handle, or by its place on screen. Cua
+   * checks a handle through the role name, so without one only the place works.
+   */
+  private at({ element, viewport }: Resolved, physical = false) {
+    if (!physical && element!.role !== UNNAMED_ROLE) return { element_token: element!.ref };
+    const { x, y, width, height } = element!.box;
+    const [left, right] = [Math.max(0, x), Math.min(viewport!.width, x + width)];
+    const [top, bottom] = [Math.max(0, y), Math.min(viewport!.height, y + height)];
+    if (left >= right || top >= bottom) throw new Error('Refused off-screen target outside the visible window');
+    return { x: Math.floor((left + right) / 2), y: Math.floor((top + bottom) / 2) };
+  }
+
+  private async click(target: Resolved) {
+    // A persona clicks physically: that hits the foreground modal even when the tree includes its parent.
+    await this.input('click', this.at(target, this.persona));
   }
 
   async act(action: DriverAction): Promise<ActResult> {
@@ -626,17 +647,17 @@ export class CuaDriver implements Driver {
           if (this.observedVersion !== this.control.version)
             throw new Error('Window changed; look again before acting');
         }
-        let target: { element?: UiElement; locator?: Locator; accessibilityOnly?: boolean } = {};
+        let target: Resolved = {};
         switch (action.kind) {
           case 'tap':
             target = await this.resolve(action);
-            if (target.element) await this.click(target.element);
+            if (target.element) await this.click(target);
             else if (target.locator?.point) await this.input('click', target.locator.point);
             else throw new Error('Tap requires a current ref, named locator, or explicit screenshot point');
             break;
           case 'type':
             target = await this.resolve(action);
-            if (target.element) await this.click(target.element);
+            if (target.element) await this.click(target);
             if (!action.append) {
               await this.key(this.mac ? 'cmd+a' : 'ctrl+a');
               await this.key(this.mac ? 'Delete' : 'BackSpace');
@@ -652,7 +673,7 @@ export class CuaDriver implements Driver {
             await this.input('scroll', {
               direction: action.direction,
               amount: 3,
-              ...(target.element ? { element_token: target.element.ref } : {}),
+              ...(target.element ? this.at(target) : {}),
             });
             break;
           case 'back':
@@ -765,6 +786,41 @@ export class CuaDriver implements Driver {
     this.control.close();
   }
 
+  /**
+   * Cua records the whole private display through ffmpeg. It also writes a
+   * folder per action that holds typed text, so all of it stays in the private
+   * directory and only the video leaves.
+   */
+  async startRecording(): Promise<void> {
+    // A guest's files stay in the guest, and nothing copies a video out yet.
+    if (this.mac) throw new Error('Recording a macOS guest is not supported');
+    if (!hasFfmpeg()) throw new Error('Recording needs ffmpeg on the PATH');
+    if (this.recordingDir) throw new Error('A recording is already running');
+    if (!this.isolation) throw new Error('Cua driver is not connected');
+    const directory = join(this.isolation.directory, 'recording');
+    const { structuredContent } = await this.call('start_recording', {
+      output_dir: directory,
+      record_video: true,
+      include_accessibility_tree: false,
+    });
+    // Cua records the actions even when its video fails to start.
+    if (structuredContent?.video_active === false) {
+      await this.call('stop_recording', {});
+      throw new Error(`Cua could not record video: ${structuredContent.last_error}`);
+    }
+    this.recordingDir = directory;
+  }
+
+  async stopRecording(name: string): Promise<string> {
+    const directory = this.recordingDir;
+    if (!directory) throw new Error('No recording is running');
+    this.recordingDir = undefined;
+    await this.call('stop_recording', {});
+    const file = `${name}.mp4`;
+    await copyFile(join(directory, 'recording.mp4'), file);
+    return file;
+  }
+
   async close(): Promise<void> {
     this.onFatalInfrastructure = undefined;
     this.control.close();
@@ -785,6 +841,7 @@ export class CuaDriver implements Driver {
     this.viewer = undefined;
     this.target = undefined;
     this.appPid = undefined;
+    this.recordingDir = undefined;
     this.viewerUrl = undefined;
     if (killError) throw killError;
     for (const result of results) if (result.status === 'rejected') throw result.reason;
