@@ -64,22 +64,7 @@ export async function createIsolatedDisplay(
   };
 }
 
-/**
- * A separate X server and bus isolate focus; no user profile or backend env is inherited.
- * The launcher stops Xvfb itself when the session ends, so a session that fails to start
- * leaves no display behind.
- */
-export async function isolatedTransport(
-  command: string,
-  windowManager: string,
-  width: number,
-  height: number,
-): Promise<{
-  transport: StdioClientTransport;
-  directory: string;
-  remove: () => Promise<void>;
-}> {
-  if (process.platform !== 'linux') throw new Error('Cua desktop isolation currently requires Linux/Xvfb');
+export async function accessibilityPrograms() {
   const find = async (name: string): Promise<string> => {
     for (const prefix of ['/usr/lib', '/usr/libexec', '/usr/lib/at-spi2-core']) {
       const path = join(prefix, name);
@@ -94,9 +79,32 @@ export async function isolatedTransport(
   };
   const bus = await find('at-spi-bus-launcher');
   const registry = await find('at-spi2-registryd');
-  const directory = await mkdtemp(join(tmpdir(), 'bugpatrol-desktop-'));
+  return { bus, registry };
+}
+
+/**
+ * A separate X server and bus isolate focus; no user profile or backend env is inherited.
+ * The launcher stops Xvfb itself when the session ends, so a session that fails to start
+ * leaves no display behind.
+ */
+export async function isolatedTransport(
+  command: string,
+  windowManager: string,
+  width: number,
+  height: number,
+  prepared?: { directory: string; env: Record<string, string> },
+): Promise<{
+  transport: StdioClientTransport;
+  directory: string;
+  remove: () => Promise<void>;
+}> {
+  if (process.platform !== 'linux') throw new Error('Cua desktop isolation currently requires Linux/Xvfb');
+  const { bus, registry } = await accessibilityPrograms();
+  const directory = prepared?.directory ?? (await mkdtemp(join(tmpdir(), 'bugpatrol-desktop-')));
   try {
-    const display = await createIsolatedDisplay(directory, width, height);
+    const display = prepared
+      ? { command: 'setsid', args: (inner: string[]) => inner, env: prepared.env }
+      : await createIsolatedDisplay(directory, width, height);
     const transport = new StdioClientTransport({
       command: display.command,
       args: display.args([
@@ -114,9 +122,15 @@ export async function isolatedTransport(
       env: display.env,
       stderr: 'pipe',
     });
-    return { transport, directory, remove: () => rm(directory, { recursive: true, force: true }) };
+    return {
+      transport,
+      directory,
+      remove: async () => {
+        if (!prepared) await rm(directory, { recursive: true, force: true });
+      },
+    };
   } catch (error) {
-    await rm(directory, { recursive: true, force: true });
+    if (!prepared) await rm(directory, { recursive: true, force: true });
     throw error;
   }
 }

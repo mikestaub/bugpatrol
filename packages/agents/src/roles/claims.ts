@@ -346,7 +346,7 @@ export function claimTools(
             `Saved the flow of ${claim.id} (${steps.length} steps). Bugpatrol compares ${checks!.same} on both builds.`,
           );
         if (!assert.length) return response(`Saved the flow of ${claim.id} (${steps.length} steps).`);
-        const screen = session.lastObservation ?? (await session.driver!.observe());
+        const screen = session.lastObservation ?? (await session.observe());
         const results = checkAssertions(assert, screen, { raw: session.driver?.lastRaw?.() }).map(
           (result) =>
             `- ${assertionWords(result)}: ${result.ok ? 'passed' : `failed, ${assertionWords(result, true)}`}`,

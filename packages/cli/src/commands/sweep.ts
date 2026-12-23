@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
   AgentSession,
@@ -100,7 +101,11 @@ export async function runSweepCommand(
     );
     if (!(driver instanceof ApiDriver)) throw new ConfigError('bugpatrol sweep needs the api driver');
     await driver.connect();
-    const record = await workspace.startSession('explorer', (await sessionRevision(root, config, vars)) ?? undefined);
+    const record = await workspace.startSession(
+      'explorer',
+      (await sessionRevision(root, config, vars)) ?? undefined,
+      randomUUID(),
+    );
     session = new AgentSession(root, config, vars, record.id, 'explorer', driver);
     const credentials = apiCredentials(config.app.connect, (value) => value);
     const cases = sweepCases(driver.policy.contract, { credentials });
@@ -109,9 +114,11 @@ export async function runSweepCommand(
     await workspace.endSession(record.id, {
       summary: `Sweep: ${result.requests} request(s), ${result.findings.length} finding(s), ${blocking} that block`,
     });
+    await session.finishExploration();
     await session.idle();
     if (flags.json) log(JSON.stringify(result, null, 2));
     else printResult(result, await workspace.readCoverage(), record.id, log);
+    if (session.fatalInfrastructure) return ExitCode.Infrastructure;
     return blocking ? ExitCode.Regression : ExitCode.Clean;
   } finally {
     try {

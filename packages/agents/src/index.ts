@@ -1,3 +1,4 @@
+export * from './app-session.js';
 export * from './capabilities.js';
 export * from './evaluate.js';
 export * from './github.js';

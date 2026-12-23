@@ -146,11 +146,17 @@ function exchangeText(exchange: HttpExchange, contract?: Contract): string {
 }
 
 function observationText(observation: Observation, contract?: Contract): string {
+  const elements = observation.elements;
+  const degraded =
+    observation.degradedReason ??
+    (observation.capture.kind === 'image' && !observation.terminal && !elements.length
+      ? 'empty element list'
+      : undefined);
   const windows =
     observation.windows
       ?.map((window) => `${window.active ? '*' : ' '} ${window.title} (${window.location})`)
       .join('; ') ?? '(none)';
-  return [
+  const header = [
     `Location: ${observation.location}`,
     `Windows: ${windows}`,
     ...errorLines(observation),
@@ -163,11 +169,14 @@ function observationText(observation: Observation, contract?: Contract): string 
         ]
       : []),
     ...(observation.terminal ? terminalLines(observation.terminal) : []),
-    'Elements:',
-    ...observation.elements.slice(0, 117).map(elementLine),
-  ]
-    .slice(0, 130)
-    .join('\n');
+  ];
+  if (degraded) header.push(`Degraded observation: ${degraded}`);
+  const available = 130 - header.length - 1;
+  const truncated = elements.length > Math.min(117, available);
+  const cap = Math.min(117, available - Number(truncated));
+  const ordered = truncated ? elements.toSorted((a, b) => Number(b.interactive) - Number(a.interactive)) : elements;
+  if (truncated) header.push(`Truncated: showing ${cap} of ${elements.length} elements, interactive first.`);
+  return [...header, 'Elements:', ...ordered.slice(0, cap).map(elementLine)].join('\n');
 }
 
 function terminalLines(terminal: NonNullable<Observation['terminal']>): string[] {
@@ -203,7 +212,7 @@ function captureEvidence(session: AgentSession): Evidence | undefined {
 }
 
 async function observe(session: AgentSession, label: string, summary?: string): Promise<ToolResult> {
-  const observation = await session.driver!.observe();
+  const observation = await session.observe();
   const capture = await session.capture(observation, label);
   const contract = session.driver instanceof ApiDriver ? session.driver.policy.contract : undefined;
   return {
@@ -356,15 +365,19 @@ async function act(session: AgentSession, action: DriverAction, recorded?: Routi
   const replacement = 'ref' in action ? resolveOldRef(session, action.ref) : undefined;
   if (replacement && 'ref' in action) action = { ...action, ref: replacement.ref };
   const summary = describe(session, action);
-  const result = await session.driver!.act(action);
+  const result = await session.act(action);
   if (!result.ok) return failed(session, result.error ?? 'Action failed', summary);
   session.vars.capture(result.captures);
-  const settled = await session.driver!.settle();
+  const settled = await session.settle();
   const viewed = await observe(session, action.kind, summary);
   if (version !== session.driver!.controlVersion)
     return failed(session, 'Human takeover interrupted this action. Look again; start a new routine.', summary);
   if (recorded ?? result.step)
-    session.recordStep({ ...(recorded ?? result.step)!, at: locationKey(session.lastObservation!) });
+    session.recordStep({
+      ...(recorded ?? result.step)!,
+      ...(result.accessibilityOnly && { accessibilityOnly: true }),
+      at: locationKey(session.lastObservation!),
+    });
   await arriveAtKnownScreen(session, before);
   if (replacement) viewed.content.unshift({ type: 'text', text: replacement.message });
   if (!settled.stable)
@@ -930,7 +943,7 @@ function accessibilityTool(session: AgentSession, readSnapshot: () => Promise<un
           return { ...text('Invalid or expired snapshot cursor. Omit cursor to read a new snapshot.'), isError: true };
         }
       } else {
-        const json = JSON.stringify(session.vars.redact(await readSnapshot()));
+        const json = JSON.stringify(session.vars.redact(await session.driverCall(readSnapshot)));
         snapshot = { id: randomUUID(), json };
       }
       const { id, json } = snapshot;
@@ -1266,7 +1279,7 @@ export function explorerTools(
         const append = input.append === true;
         const summary = describe(session, { kind: 'type', ref, value });
         await session.activity('Typing in a field');
-        const result = await session.driver!.act({
+        const result = await session.act({
           kind: 'type',
           ref,
           value: session.vars.resolve(value),
@@ -1274,12 +1287,13 @@ export function explorerTools(
           append,
         });
         if (!result.ok) return failed(session, result.error ?? 'Action failed', summary);
-        await session.driver!.settle();
+        await session.settle();
         const viewed = await observe(session, 'type', summary);
         if (version !== session.driver!.controlVersion)
           return failed(session, 'Human takeover interrupted typing. Look again; start a new routine.', summary);
         session.recordStep({
           kind: 'type',
+          ...(result.accessibilityOnly && { accessibilityOnly: true }),
           target: result.step?.kind === 'type' ? result.step.target : undefined,
           value: session.vars.redact(value) as string,
           submit,
@@ -1364,8 +1378,8 @@ export function explorerTools(
         const name = arg(input, 'name');
         const description = arg(input, 'description');
         await session.activity(`Recording ${name}`);
-        await session.driver!.settle();
-        const observation = await session.driver!.observe();
+        await session.settle();
+        const observation = await session.observe();
         const capture = await session.capture(observation, id);
         const findings = session.config.agents.checks.length
           ? await evaluateScreen(session, {
@@ -1494,7 +1508,7 @@ export function explorerTools(
           };
         }
         session.startFlow(id);
-        await session.driver!.settle();
+        await session.settle();
         return observe(session, `routine-${id}`, `Replayed the routine ${id}`);
       },
     },
@@ -1554,7 +1568,7 @@ export function explorerTools(
         const title = arg(input, 'title');
         const rule = api ? z.enum(API_RULES).optional().parse(input.rule) : undefined;
         if (!session.lastCapture || !session.lastObservation) {
-          await session.capture(await session.driver!.observe(), 'reported-bug');
+          await session.capture(await session.observe(), 'reported-bug');
         }
         const capture = captureEvidence(session);
         if (!capture)

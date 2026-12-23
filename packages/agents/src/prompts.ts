@@ -1,4 +1,5 @@
 import type { AppMapScreen, Candidate, Issue, Lesson, Platform, Routine } from '@bugpatrol/core';
+import { XVFB_PLATFORM_NOTE } from '@bugpatrol/drivers';
 import type { ExplorerTarget } from './coverage.js';
 
 /**
@@ -11,8 +12,7 @@ const BROWSER_NOTES =
   'Bugpatrol accepts native dialogs (alert, confirm, prompt) by default and lists them under Dialogs. Use `tap` with `dialog: "dismiss"` to test a cancel path, or omit it to accept. Use `set_viewport` with width and height in CSS pixels to test responsive layouts. Open each collapsed control to see what it hides. To test an upload, use `upload` on the file input or the control that opens the file picker.';
 
 const PLATFORM_NOTES: Record<Platform, string> = {
-  desktop:
-    'The app runs in a private Linux desktop through Cua. Use current element refs, then inspect fresh state to verify effects. Host windows are inaccessible. Viewer input is disabled unless takeover is explicitly enabled; after a human takeover, look again before acting and start a new routine. Open is unsupported; navigate through the app UI.',
+  desktop: XVFB_PLATFORM_NOTE,
   api: `The app is an HTTP API. There are no screens, refs, or screenshots.
   - Use request for each HTTP call. Each result is the HTTP exchange as text (the request, the status, the
     allowed headers, the body, the latency) and the expected contract of the endpoint from the spec.
@@ -100,7 +100,12 @@ const TERMINAL_TOOLS = `- Each action tool returns a screenshot of the terminal 
 const API_TOOLS = `- Each request returns the HTTP exchange as text and the expected contract of its endpoint.
 - Send one request per call. Read each exchange before the next request.`;
 
-function explorerCommon(platform: Platform, instructions: string, lessons: Lesson[] = []): string {
+function explorerCommon(
+  platform: Platform,
+  instructions: string,
+  lessons: Lesson[] = [],
+  platformNote?: string,
+): string {
   return `HOW THE TOOLS WORK
 ${platform === 'api' ? API_TOOLS : platform === 'cli' ? TERMINAL_TOOLS : SCREEN_TOOLS}
 - Secrets are placeholders such as {{E2E_LOGIN_LINK}}. Pass the placeholder text exactly. Never guess or
@@ -108,7 +113,7 @@ ${platform === 'api' ? API_TOOLS : platform === 'cli' ? TERMINAL_TOOLS : SCREEN_
 - {{RUN_ID}} is new on every run. Put it in any value the app accepts only once, such as a username,
   a handle, a slug, or a new account's email (for example qa{{RUN_ID}}), never a number you make up:
   a replay of your steps runs on another account and must not type a value this run already took.
-- ${PLATFORM_NOTES[platform]}
+- ${platformNote ?? PLATFORM_NOTES[platform]}
 
 RULES
 - Obey every rule in the app guide, especially its "Never" list.
@@ -229,6 +234,7 @@ export function explorerSystem(
   lessons: Lesson[] = [],
   checks: string[] = [],
   lens: 'defects' | 'friction' = 'defects',
+  platformNote?: string,
 ): string {
   const automatic = checks.length
     ? `record_screen also runs automatic checks (${checks.join(', ')}) and sends what they find to the QA lead.
@@ -240,10 +246,15 @@ human tester, and you look for problems that a real user would notice.
 
 ${platform === 'api' ? API_JOB : lens === 'friction' ? FRICTION_JOB : SCREEN_JOB}
 ${automatic}
-${explorerCommon(platform, instructions, lessons)}`;
+${explorerCommon(platform, instructions, lessons, platformNote)}`;
 }
 
-export function explorerRetestSystem(platform: Platform, instructions: string, lessons: Lesson[] = []): string {
+export function explorerRetestSystem(
+  platform: Platform,
+  instructions: string,
+  lessons: Lesson[] = [],
+  platformNote?: string,
+): string {
   return `You are the explorer on an automated QA team. The app now runs a build with a proposed fix.
 Repeat the reported flow on this build and capture what you see.
 
@@ -256,7 +267,7 @@ For EACH target in order:
 Then call finish_retest with a short summary.
 Do not judge whether the fix worked. The QA lead decides that.
 
-${explorerCommon(platform, instructions, lessons)}`;
+${explorerCommon(platform, instructions, lessons, platformNote)}`;
 }
 
 export function explorerReviewSystem(platform: Platform, instructions: string, lessons: Lesson[] = []): string {

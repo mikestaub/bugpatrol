@@ -1,15 +1,23 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { sweepCases } from '@bugpatrol/contract';
-import { type AgentsFile, agentFiles, type BugpatrolConfig } from '@bugpatrol/core';
-import { ApiDriver, apiCredentials, type Driver, createDriver as makeDriver } from '@bugpatrol/drivers';
+import {
+  type AgentsFile,
+  agentFiles,
+  type BugpatrolConfig,
+  ConfigError,
+  isSessionEligible,
+  type PatrolRun,
+} from '@bugpatrol/core';
+import { ApiDriver, apiCredentials, type createDriver as makeDriver } from '@bugpatrol/drivers';
+
 import { deployedCommit, externalBackend, probeDeploy } from './deploy.js';
-import { syncGitHub } from './github.js';
-import { startApp } from './lifecycle.js';
+import { type Gh, syncGitHub } from './github.js';
 import { withSessionLogs } from './logs.js';
 import { watchCi } from './roles/ci.js';
-import { runExplorer } from './roles/explorer.js';
+import { exploreApp, runExplorer } from './roles/explorer.js';
 import { runJudge } from './roles/judge.js';
 import { runPublisher } from './roles/publish.js';
 import { recheckMerged, runFixCycle } from './roles/retest.js';
@@ -159,7 +167,8 @@ export async function sessionRevision(
 /** The host environment without the names that setup captures, which a run with setup takes from setup instead. */
 function withoutSetupCaptures(config: BugpatrolConfig): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const command of config.app.setup) for (const name of Object.keys(command.capture)) delete env[name];
+  for (const command of config.app.setup)
+    if ('run' in command) for (const name of Object.keys(command.capture)) delete env[name];
   return env;
 }
 
@@ -197,9 +206,12 @@ export type PatrolOptions = {
   root: string;
   config: BugpatrolConfig;
   once?: boolean;
+  /** Retries can share a logical night while keeping separate attempts. */
+  night?: string;
   /** Run the first cycle also when the commit did not change. */
   force?: boolean;
   onLog?: (message: string) => void;
+  gh?: Gh;
   createDriver?: typeof makeDriver;
   createRuntime?: typeof createRuntime;
 };
@@ -207,6 +219,7 @@ export type PatrolOptions = {
 export type PatrolResult = {
   /** What went wrong in the cycles, for example a failed setup or a retest error. */
   problems: string[];
+  runs: PatrolRun[];
 };
 
 /**
@@ -223,6 +236,7 @@ function unfinished(role: string, outcome: RoleOutcome): void {
 
 export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
   const problems: string[] = [];
+  const runs: PatrolRun[] = [];
   const { root, config } = options;
   const workspace = new Workspace(root, config.profile);
   const previous = (await workspace.readAgents()).patrol;
@@ -230,7 +244,8 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
   const running = activePatrolPid(previous);
   if (running) {
     options.onLog?.(`A patrol already runs (pid ${running}): did not start another.`);
-    return { problems };
+    if (options.once) problems.push('No sessions tested: another patrol is running');
+    return { problems, runs };
   }
   const runtime = options.createRuntime ?? createRuntime;
   let interrupted = false;
@@ -264,6 +279,32 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
         await wait(config.agents.patrol.intervalMinutes);
         if (interrupted) break;
       }
+      const firstProblem = problems.length;
+      const id = randomUUID();
+      const strategy = config.app.connect.cua?.environment;
+      const run: PatrolRun = {
+        ...(typeof strategy === 'object' && strategy.kind === 'lume-vm' && { guestNetwork: strategy.network }),
+        id,
+        night: options.night ?? id,
+        startedAt: new Date().toISOString(),
+        sessions: [],
+        delivery: [],
+        problems: [],
+      };
+      runs.push(run);
+      const failedDelivery = (operation: 'sync' | 'publish', reason: string) => {
+        run.delivery.push({ operation, status: 'failed', reason });
+        problems.push(`Cycle ${cycle}: ${operation} failed: ${reason}`);
+      };
+      const sync = async () => {
+        try {
+          const result = await syncGitHub(root, config, { gh: options.gh, onLog: options.onLog });
+          if (result.failure) failedDelivery('sync', result.failure);
+          else run.delivery.push({ operation: 'sync', status: 'synced' });
+        } catch (error) {
+          failedDelivery('sync', String(error));
+        }
+      };
       await workspace.setPatrol({ state: 'running', cycle, startedAt: new Date().toISOString() });
       await pullSource(root, config, options.onLog);
       if (shared) {
@@ -277,7 +318,7 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
           options.onLog?.(problems.at(-1)!);
         }
       }
-      if (config.agents.github.enabled) await syncGitHub(root, config, { onLog: options.onLog });
+      if (config.agents.github.enabled) await sync();
       await cleanWorktrees(root, config, { onLog: options.onLog });
       // An external backend changes only with a deploy, so its trigger is the
       // deployed commit, not the source commit (T5). Without a version
@@ -303,6 +344,7 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
             'The pending fixes, retests, publish, and CI checks still run.',
         );
       }
+      run.revision = commit;
       const before = problems.length;
       if (fresh) {
         for (const role of ['explorer', 'judge', 'fixer'] as const) {
@@ -311,103 +353,96 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
           }
         }
         const vars = new Vars(config.app.secrets);
-        let app: Awaited<ReturnType<typeof startApp>> | undefined;
-        let driver: Driver | undefined;
         try {
-          app = await startApp(config.app, { root, vars, emit: options.onLog, profile: config.profile });
-          driver = (options.createDriver ?? makeDriver)(
-            config,
-            vars.resolveStrict.bind(vars),
-            (value) => vars.redact(value) as string,
-            resolve(root, config.app.source),
-            app.contract,
-            app.writes,
-            root,
-          );
-          await driver.connect();
-          let explorerId: string | undefined;
-          // L14: an explorer that runs out of time still has candidates, so the judge runs before the cycle fails.
-          let timedOut: RoleOutcome | undefined;
-          if (config.agents.explorer.enabled && !interrupted) {
-            const record = await workspace.startSession('explorer', commit);
-            explorerId = record.id;
-            const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, options.onLog);
-            activeSession = session;
-            try {
-              await withSessionLogs(
-                { config, root, vars, onLog: options.onLog, workspace, session: record },
-                async () => {
-                  // An api app gets the deterministic sweep first, in the same session, so the
-                  // judge sees its candidates with the explorer's.
-                  if (!interrupted && driver instanceof ApiDriver) {
-                    const sweep = await runSweep(
-                      session,
-                      sweepCases(driver.policy.contract, {
-                        credentials: apiCredentials(config.app.connect, (value) => value),
-                      }),
-                      config.agents.sweep,
-                    );
-                    options.onLog?.(
-                      `Sweep: ${sweep.requests} request(s), ${sweep.findings.length} finding(s), ` +
-                        `${sweep.remaining} case(s) left for the next cycle.`,
-                    );
-                  }
-                  if (!interrupted) {
-                    const outcome = await runExplorer(session, runtime(config.agents.explorer.use));
-                    if (outcome.stop === 'timeout') timedOut = outcome;
-                    else unfinished('Explorer', outcome);
-                  } else {
-                    await workspace.endSession(record.id, { summary: 'Interrupted' });
-                  }
-                },
-              );
-            } finally {
-              activeSession = undefined;
-            }
-          }
-          if (config.agents.judge.enabled && explorerId && !interrupted) {
-            const record = await workspace.startSession('judge');
-            const session = new AgentSession(root, config, vars, record.id, 'judge', undefined, options.onLog);
-            activeSession = session;
-            // The judge reads every finding that waits, also from an earlier
-            // session (a sweep alone, a cycle that stopped), not only this one,
-            // when that session tested this revision: a finding recorded at
-            // another one may be fixed in this one.
-            const earlier: string[] = [];
-            const stale: { id: string; candidates: number }[] = [];
-            for (const { id, revision } of await workspace.listSessions(Infinity)) {
-              if (id === explorerId) continue;
-              const waiting = (await pendingCandidates(session, [id])).length;
-              if (!waiting) continue;
-              // Two unknown revisions are not one revision: a dirty or untracked source has none.
-              if (commit && revision === commit) earlier.push(id);
-              else stale.push({ id, candidates: waiting });
-            }
-            if (stale.length)
-              options.onLog?.(
-                `Did not judge ${stale.reduce((sum, item) => sum + item.candidates, 0)} candidate(s) of ` +
-                  `${stale.length} earlier session(s) recorded at another revision than ${commit?.slice(0, 7) ?? 'this unknown one'}: ` +
-                  `${stale.map((item) => item.id).join(', ')}. Judge one with \`bugpatrol judge --session <id>\`.`,
-              );
-            unfinished(
-              'Judge',
-              await runJudge(session, runtime(config.agents.judge.use), { sessionIds: [explorerId, ...earlier] }),
+          if (config.agents.explorer.enabled) {
+            const record = await workspace.startSession('explorer', commit, run.night);
+            const planned: PatrolRun['sessions'][number] = {
+              id: record.id,
+              status: 'not tested',
+              reason: 'Interrupted before completion',
+            };
+            run.sessions.push(planned);
+            await workspace.saveRun(run);
+            const result = await exploreApp(
+              { root, config, vars, emit: options.onLog, createDriver: options.createDriver },
+              record,
+              async (session) => {
+                activeSession = session;
+                const driver = session.driver;
+                await withSessionLogs(
+                  { config, root, vars, onLog: options.onLog, workspace, session: record },
+                  async () => {
+                    if (!interrupted && driver instanceof ApiDriver) {
+                      const sweep = await runSweep(
+                        session,
+                        sweepCases(driver.policy.contract, {
+                          credentials: apiCredentials(config.app.connect, (value) => value),
+                        }),
+                        config.agents.sweep,
+                      );
+                      options.onLog?.(
+                        `Sweep: ${sweep.requests} request(s), ${sweep.findings.length} finding(s), ${sweep.remaining} case(s) left for the next cycle.`,
+                      );
+                    }
+                    if (!interrupted)
+                      await runExplorer(session, runtime(config.agents.explorer.use), { deferEffects: true });
+                    else session.cancelled = true;
+                  },
+                );
+              },
             );
+            activeSession = undefined;
+            planned.status = result.outcomeStatus!;
+            planned.reason = result.outcomeReason!;
+            await workspace.saveRun(run);
+            if (planned.status !== 'tested') {
+              problems.push(`Cycle ${cycle}: explorer ${record.id} ${planned.status}: ${planned.reason}`);
+              options.onLog?.(problems.at(-1)!);
+            }
+            if (config.agents.judge.enabled && isSessionEligible(result) && !interrupted) {
+              const explorerId = result.id;
+              const record = await workspace.startSession('judge');
+              const session = new AgentSession(root, config, vars, record.id, 'judge', undefined, options.onLog);
+              activeSession = session;
+              // The judge reads every finding that waits, also from an earlier
+              // session (a sweep alone, a cycle that stopped), not only this one,
+              // when that session tested this revision: a finding recorded at
+              // another one may be fixed in this one.
+              const earlier: string[] = [];
+              const stale: { id: string; candidates: number }[] = [];
+              for (const earlierSession of await workspace.listSessions(Infinity)) {
+                const { id, revision } = earlierSession;
+                if (id === explorerId || !isSessionEligible(earlierSession)) continue;
+                const waiting = (await pendingCandidates(session, [id])).length;
+                if (!waiting) continue;
+                // Two unknown revisions are not one revision: a dirty or untracked source has none.
+                if (commit && revision === commit) earlier.push(id);
+                else stale.push({ id, candidates: waiting });
+              }
+              if (stale.length)
+                options.onLog?.(
+                  `Did not judge ${stale.reduce((sum, item) => sum + item.candidates, 0)} candidate(s) of ` +
+                    `${stale.length} earlier session(s) recorded at another revision than ${commit?.slice(0, 7) ?? 'this unknown one'}: ` +
+                    `${stale.map((item) => item.id).join(', ')}. Judge one with \`bugpatrol judge --session <id>\`.`,
+                );
+              unfinished(
+                'Judge',
+                await runJudge(session, runtime(config.agents.judge.use), { sessionIds: [explorerId, ...earlier] }),
+              );
+            }
           }
-          if (timedOut) unfinished('Explorer', timedOut);
         } catch (error) {
           activeSession = undefined;
+          if (error instanceof ConfigError) throw error;
           const problem = `Cycle ${cycle}: ${String(error)}`;
           problems.push(problem);
           options.onLog?.(problem);
-        } finally {
-          try {
-            await driver?.close();
-          } finally {
-            await app?.stop();
-          }
         }
       }
+      if (options.once && !run.sessions.length)
+        problems.push(
+          `Cycle ${cycle}: No sessions tested (${fresh ? 'explorer disabled' : deploy && 'pending' in deploy ? deploy.pending : 'unchanged revision'})`,
+        );
       if (!interrupted && config.agents.explorer.enabled && config.agents.judge.enabled) {
         await recheckMerged(root, config, {
           createDriver: options.createDriver,
@@ -436,29 +471,47 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
           problems.push(`Cycle ${cycle}: the retest of ${fix.issueId} failed: ${last.reason}`);
       }
       // Only a failed test run tests the commit again. A red CI check is the PR's problem, not the cycle's.
-      const cycleFailed = problems.length > before;
+      const cycleFailed = problems.length > before || !run.sessions.length;
       if (!interrupted && config.agents.github.enabled) {
         const outcomes = await runPublisher(root, config, {
+          gh: options.gh,
           createRuntime: options.createRuntime,
           onLog: options.onLog,
           onSession: (session) => {
             activeSession = session;
           },
+        }).catch((error: unknown) => {
+          failedDelivery('publish', String(error));
+          return [];
         });
-        for (const item of outcomes.filter((outcome) => outcome.kind === 'unpublished')) {
+        for (const item of outcomes) {
+          const operation = 'publish';
+          const issueId = item.issueId;
+          if (item.kind === 'issue' || item.kind === 'pr') {
+            run.delivery.push({ operation, issueId, status: 'published' });
+            continue;
+          }
+          run.delivery.push({
+            operation,
+            issueId,
+            status: item.kind === 'unpublished' ? 'failed' : item.kind,
+            reason: item.reason ?? 'No reason given',
+          });
+          if (item.kind === 'skipped') continue;
           problems.push(`Cycle ${cycle}: ${item.issueId} was not published: ${item.reason}`);
           options.onLog?.(problems.at(-1)!);
         }
       }
       if (!interrupted && config.agents.github.enabled) {
         const ci = await watchCi(root, config, {
+          gh: options.gh,
           createRuntime: options.createRuntime,
           onLog: options.onLog,
           wait: true,
         });
         problems.push(...ci.problems.map((problem) => `Cycle ${cycle}: ${problem}`));
       }
-      if (!interrupted && config.agents.github.enabled) await syncGitHub(root, config, { onLog: options.onLog });
+      if (!interrupted && config.agents.github.enabled) await sync();
       // A cycle with a problem tests the commit again next time.
       if (!interrupted && fresh && commit && !cycleFailed) {
         tested = commit;
@@ -475,6 +528,9 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
           options.onLog?.(problems.at(-1)!);
         }
       }
+      if (interrupted && problems.length === firstProblem) problems.push(`Cycle ${cycle}: Patrol interrupted`);
+      run.problems = problems.slice(firstProblem);
+      await workspace.saveRun(run);
       await idle();
       if (options.once || interrupted) {
         break;
@@ -487,5 +543,5 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
   }
-  return { problems };
+  return { problems, runs };
 }

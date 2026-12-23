@@ -16,6 +16,7 @@ import {
   fixerAttempts,
   formatHttpExchange,
   type Issue,
+  isSessionEligible,
   loadConfig,
   type MemoryFile,
   type PrReview,
@@ -288,20 +289,22 @@ export class AgentReader {
       // A later run can find the same failure again: the judge's decision on its fingerprint counts.
       const triaged = triage[candidate.fingerprint];
       const issueId = issueOf.get(candidate.id) ?? (triaged?.decision === 'filed' ? triaged.issueId : undefined);
-      const state = issueId
-        ? 'filed'
-        : unverified.has(candidate.id)
-          ? 'unverified'
-          : dismissed.has(candidate.id) || triaged?.decision === 'dismissed'
-            ? 'dismissed'
-            : awaitsJudge(candidate, dismissed)
-              ? 'waiting'
-              : 'ignored';
+      const state = !isSessionEligible(session)
+        ? 'ignored'
+        : issueId
+          ? 'filed'
+          : unverified.has(candidate.id)
+            ? 'unverified'
+            : dismissed.has(candidate.id) || triaged?.decision === 'dismissed'
+              ? 'dismissed'
+              : awaitsJudge(candidate, dismissed)
+                ? 'waiting'
+                : 'ignored';
       const { capture } = candidate.evidence;
       return {
         ...candidate,
         state,
-        ...(issueId ? { issueId } : {}),
+        ...(state === 'filed' ? { issueId } : {}),
         ...(capture?.kind === 'http' ? { text: formatHttpExchange(capture.exchange, ALL) } : {}),
       };
     });
@@ -329,6 +332,7 @@ export class AgentReader {
   waiting(): Candidate[] {
     const filed = [...this.issues().flatMap((issue) => issue.candidateIds), ...Object.keys(this.triage())];
     return this.sessions(Infinity)
+      .filter(isSessionEligible)
       .flatMap((session) => {
         const decided = new Set([...filed, ...this.decisions(session.id).map((line) => line.candidateId)]);
         return this.candidates(session.id).filter((candidate) => awaitsJudge(candidate, decided));

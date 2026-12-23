@@ -44,6 +44,19 @@ export function parseConfig(raw: unknown, source = '<inline>'): BugpatrolConfig 
     const issues = result.error.issues
       .flatMap((issue) => {
         const where = issue.path.map(String).join('.') || '<root>';
+        // Keep actionable key hints when a strict setup step fails its union branch.
+        if (
+          issue.code === 'invalid_union' &&
+          issue.path[0] === 'app' &&
+          ['setup', 'teardown'].includes(String(issue.path[1]))
+        ) {
+          for (const branch of issue.errors) {
+            if (branch.length === 1 && branch[0]?.code === 'unrecognized_keys')
+              return branch[0].keys.map(
+                (key) => `  ${where}: Unknown key \`${key}\`.${unknownKeyHint(issue.path, key)}`,
+              );
+          }
+        }
         if (issue.code !== 'unrecognized_keys') return [`  ${where}: ${issue.message}`];
         return issue.keys.map((key) => `  ${where}: Unknown key \`${key}\`.${unknownKeyHint(issue.path, key)}`);
       })

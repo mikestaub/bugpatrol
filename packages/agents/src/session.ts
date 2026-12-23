@@ -6,7 +6,16 @@ import type {
   RoutineStep,
   SessionSignal,
 } from '@bugpatrol/core';
-import type { Driver, Observation } from '@bugpatrol/drivers';
+import { type SessionSummary, shortHash } from '@bugpatrol/core';
+import {
+  type CrashReport,
+  type Driver,
+  type DriverAction,
+  type Observation,
+  WindowLostError,
+  windowLost,
+} from '@bugpatrol/drivers';
+import type { ScreenSnapshot } from '@bugpatrol/invariants';
 import { terminalRecord } from './evidence.js';
 import type { EventSink } from './types.js';
 import type { Vars } from './vars.js';
@@ -47,9 +56,123 @@ export class AgentSession {
   private lastObservationErrors = 0;
   /** Where the trail of the current flow starts. */
   private flowStart = 0;
-  /** Issues already counted as seen again in this session. */
+  /** Issues already staged as seen again in this session. */
   readonly seenIssues = new Set<string>();
   cancelled = false;
+  fatalInfrastructure?: string;
+  crash?: CrashReport;
+  private startupCrash = false;
+  observed = false;
+  readonly stagedBaselines = new Map<string, { png: string; snapshot: ScreenSnapshot }>();
+  private readonly effects: (() => Promise<unknown>)[] = [];
+
+  stage(effect: () => Promise<unknown>): void {
+    this.effects.push(effect);
+  }
+
+  recordFatalInfrastructure(reason: string): void {
+    if (this.fatalInfrastructure) return;
+    this.fatalInfrastructure = this.vars.redact(reason || 'Infrastructure failure') as string;
+    this.emit({ kind: 'error', summary: `Fatal infrastructure failure: ${this.fatalInfrastructure}` });
+  }
+
+  /** Capture-only roles also have to quarantine evidence after a driver failure. */
+  infrastructureFailure(): Partial<SessionSummary> {
+    return this.fatalInfrastructure
+      ? { status: 'failed', eligibility: 'quarantined', fatalInfrastructure: this.fatalInfrastructure }
+      : {};
+  }
+
+  async finishExploration(failure?: string): Promise<SessionSummary> {
+    if (failure !== undefined || this.cancelled) this.recordFatalInfrastructure(failure ?? 'Interrupted');
+    const eligible = !this.fatalInfrastructure && (this.observed || !!this.crash);
+    const tested = eligible && (this.observed || this.startupCrash);
+    const outcomeReason =
+      this.fatalInfrastructure ??
+      this.crash?.summary ??
+      (this.observed ? 'Observed the app' : 'No successful observation');
+    const effects = this.effects.splice(0);
+    this.stagedBaselines.clear();
+    const record = await this.workspace.endSession(this.sessionId, {
+      eligibility: eligible ? 'eligible' : 'quarantined',
+      outcomeStatus: tested ? 'tested' : this.observed || this.crash ? 'partial' : 'not tested',
+      outcomeReason,
+      fatalInfrastructure: this.fatalInfrastructure,
+      status: eligible ? 'finished' : 'failed',
+      candidates: (await this.workspace.readCandidates(this.sessionId)).length,
+    });
+    if (eligible) {
+      for (const effect of effects) await effect();
+    }
+    return record;
+  }
+
+  async recordCrash(report: CrashReport, startup = false): Promise<void> {
+    if (this.crash || this.fatalInfrastructure) return;
+    const diagnostic = this.vars.redact(report) as CrashReport;
+    const summary = startup ? 'The app crashed before opening a window' : 'The app crashed during exploration';
+    await this.workspace.appendCandidate(this.sessionId, {
+      id: `can_${shortHash(`${this.sessionId}:crash`)}`,
+      sessionId: this.sessionId,
+      source: 'explorer',
+      fingerprint: shortHash(`${summary}:${diagnostic.summary}`),
+      summary,
+      detail: diagnostic.summary,
+      severity: 'critical',
+      evidence: { capture: { ...diagnostic, kind: 'diagnostic' }, steps: this.trail.slice() },
+      route: { to: 'judge', reason: 'Confirmed app crash' },
+      blocking: false,
+      createdAt: new Date().toISOString(),
+    });
+    this.crash = diagnostic;
+    this.startupCrash = startup;
+    this.emit({ kind: 'candidate', summary });
+  }
+
+  /** Classify before the runtime can turn an exception into ordinary model input. */
+  async driverCall<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (error) {
+      if (!this.fatalInfrastructure && windowLost(error)) {
+        try {
+          const report =
+            (error instanceof WindowLostError && error.report) || (await this.driver?.checkCrashReport?.());
+          if (report) await this.recordCrash(report);
+        } catch (lookup) {
+          this.recordFatalInfrastructure(String(lookup));
+        }
+      }
+      if (!this.crash) this.recordFatalInfrastructure(String(error));
+      throw error;
+    }
+  }
+
+  async act(action: DriverAction) {
+    const result = await this.driverCall(() => this.driver!.act(action));
+    if (
+      !result.ok &&
+      (result.fatalInfrastructure ||
+        /disconnect|connection (?:lost|closed)|transport (?:gone|closed)|undeliverable|could not deliver/i.test(
+          result.error ?? '',
+        ))
+    ) {
+      this.recordFatalInfrastructure(result.error ?? 'Action could not be delivered');
+    }
+    if (this.fatalInfrastructure) throw new Error(this.fatalInfrastructure);
+    return result;
+  }
+
+  settle() {
+    return this.driverCall(() => this.driver!.settle());
+  }
+
+  async observe() {
+    const observation = await this.driverCall(() => this.driver!.observe());
+    this.observed = true;
+    return observation;
+  }
+
   /** Read-only mode and `app.connect.deny`: the requests of the app that Bugpatrol blocked in this session. */
   writesBlocked = 0;
   private spentUsd = 0;
@@ -83,6 +206,7 @@ export class AgentSession {
           .catch(() => undefined);
       }
     };
+    if (driver) driver.onFatalInfrastructure = (reason) => this.recordFatalInfrastructure(reason);
     if (driver)
       driver.onControlEvent = (event) => {
         if (event.kind === 'control-change') {
@@ -185,7 +309,7 @@ export class AgentSession {
    */
   async capture(observation: Observation, label: string): Promise<string | undefined> {
     const { capture } = observation;
-    const file =
+    const file = await this.driverCall(async () =>
       capture.kind === 'image'
         ? await this.workspace.saveCapture(this.sessionId, capture, label)
         : capture.exchange
@@ -194,7 +318,8 @@ export class AgentSession {
               { kind: 'http', exchange: this.vars.redact(capture.exchange) as HttpExchange },
               label,
             )
-          : undefined;
+          : undefined,
+    );
     if (this.lastObservation !== observation) {
       this.previousObservation = this.lastObservation;
       // A look shows what the last step went on to log; an action's own step is added after it.
@@ -208,10 +333,13 @@ export class AgentSession {
     this.lastCapturedAt = new Date().toISOString();
     this.lastTerminal =
       file && observation.terminal
-        ? await this.workspace.saveTerminalText(file, this.vars.redact(terminalRecord(observation.terminal)) as string)
+        ? await this.driverCall(() =>
+            this.workspace.saveTerminalText(file, this.vars.redact(terminalRecord(observation.terminal!)) as string),
+          )
         : undefined;
     this.reportBlockedWrites(observation.blockedWrites);
     await this.recordSignals(observation);
+    this.observed = true;
     return file;
   }
 

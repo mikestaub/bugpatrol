@@ -1,4 +1,4 @@
-import type { AgentEvent } from '@bugpatrol/core';
+import { type AgentEvent, InfrastructureError } from '@bugpatrol/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RoleTask, Tool } from '../types.js';
 import { ModelRuntime } from './model.js';
@@ -51,6 +51,23 @@ function call(name: string, id = 'c1') {
 }
 
 describe('ModelRuntime', () => {
+  it('propagates infrastructure failures out of the tool loop', async () => {
+    const runtime = new ModelRuntime(
+      { runtime: 'model', via: 'openai', model: 'test' },
+      {
+        fetch: async () => response({ choices: [{ message: { tool_calls: [call('look')] } }] }),
+      },
+    );
+    const look: Tool = {
+      ...finish,
+      name: 'look',
+      async run() {
+        throw new InfrastructureError('Transport disconnected');
+      },
+    };
+    await expect(runtime.run(task([look], 1), () => {})).rejects.toThrow(InfrastructureError);
+  });
+
   it('returns malformed arguments to the model and charges a multi-tool step once', async () => {
     let requests = 0;
     const fake = async () => {

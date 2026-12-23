@@ -18,6 +18,28 @@ const installed: DoctorProbes = { chromium: () => undefined };
 const cliConfig = 'version: 1\napp: { platform: cli }\nagents: { explorer: { use: claude }, judge: { use: claude } }\n';
 
 describe('runChecks', () => {
+  it('flags an open VM network even when other desktop prerequisites are missing', async () => {
+    const root = project();
+    const config = parseConfig({
+      version: 1,
+      app: {
+        platform: 'desktop',
+        connect: {
+          cua: {
+            bundleId: 'org.example.Editor',
+            environment: { kind: 'lume-vm', baseImage: 'qa-base', network: 'open', lumeCommand: join(root, 'missing') },
+          },
+        },
+      },
+    });
+    const checks = await runChecks(root, { path: join(root, '.bugpatrol', 'bugpatrol.yml'), config }, installed);
+    expect(checks.find((check) => check.name === 'desktop:network')).toMatchObject({
+      fatal: false,
+      ok: false,
+      detail: expect.stringContaining('open'),
+    });
+  });
+
   it('checks each agent LLM, and leaves out the gate checks without a run block', async () => {
     const config = parseConfig({
       version: 1,

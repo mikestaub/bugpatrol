@@ -292,7 +292,7 @@ async function runSteps(
     }
     const step = steps[index]!;
     try {
-      const result = await actWhenReady(driver, toAction(step, session), session, windowMs);
+      const result = await actWhenReady(toAction(step, session), session, windowMs);
       if (version !== driver.controlVersion)
         throw new Error('Human takeover interrupted replay; look again and start a new path');
       degraded ||= Boolean(result.degraded);
@@ -306,11 +306,11 @@ async function runSteps(
         break;
       }
       session.vars.capture(result.captures);
-      await driver.settle();
+      await session.settle();
       if (version !== driver.controlVersion)
         throw new Error('Human takeover interrupted replay; look again and start a new path');
       if (assert && step.assert?.length) {
-        const observation = await driver.observe();
+        const observation = await session.observe();
         session.reportBlockedWrites(observation.blockedWrites);
         const results = checkAssertions(step.assert, observation, {
           raw: driver.lastRaw?.(),
@@ -407,7 +407,7 @@ export async function replayRoutine(
     error = result.error;
     skipped.push(...result.skipped);
     if (!error && skipped.length) {
-      const arrived = await endsWhereExpected(session.driver as Driver, routine.expect!.elements);
+      const arrived = await endsWhereExpected(session, routine.expect!.elements);
       if (arrived) {
         degraded = true;
       } else {
@@ -449,22 +449,22 @@ function isTargeted(step: RoutineStep): boolean {
 }
 
 /** Most of the expected names on screen: layouts drift, so one missing name is not a failure. */
-async function endsWhereExpected(driver: Driver, expected: string[]): Promise<boolean> {
-  await driver.settle();
-  const observation = await driver.observe();
+async function endsWhereExpected(session: AgentSession, expected: string[]): Promise<boolean> {
+  await session.settle();
+  const observation = await session.observe();
   const present = new Set(observation.elements.flatMap((item) => [item.name, item.testId ?? '']));
   const found = expected.filter((name) => present.has(name)).length;
   return found / expected.length >= 0.6;
 }
 
-async function actWhenReady(driver: Driver, action: DriverAction, session: AgentSession, windowMs: number) {
+async function actWhenReady(action: DriverAction, session: AgentSession, windowMs: number) {
   const retry =
     (action.kind === 'tap' || action.kind === 'type' || action.kind === 'scroll' || action.kind === 'upload') &&
     Boolean(action.locator);
   const deadline = Date.now() + windowMs;
   let degraded = false;
   while (true) {
-    const result = await driver.act(action);
+    const result = await session.act(action);
     degraded ||= Boolean(result.degraded);
     if (result.ok || result.retryable === false || !retry || Date.now() >= deadline || session.cancelled) {
       return { ...result, degraded };

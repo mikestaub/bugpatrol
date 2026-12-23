@@ -6,6 +6,7 @@ import {
   fitLesson,
   formatHttpExchange,
   type Issue,
+  isSessionEligible,
   paths,
   type Routine,
   shortHash,
@@ -86,7 +87,8 @@ export async function pendingCandidates(session: AgentSession, sessionIds: strin
   const pending: Candidate[] = [];
   for (const id of sessionIds) {
     // A candidate of another profile belongs to another app: its repro would land in the wrong folder.
-    if ((await session.workspace.readSession(id))?.profile !== session.workspace.profile) continue;
+    const record = await session.workspace.readSession(id);
+    if (!record || !isSessionEligible(record) || record.profile !== session.workspace.profile) continue;
     const decided = new Set([...filed, ...triaged, ...(await decisions(session, id))]);
     for (const candidate of await session.workspace.readCandidates(id))
       if (awaitsJudge(candidate, decided)) pending.push(candidate);
@@ -154,12 +156,19 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
     {
       name: 'view_candidate',
       description:
-        'Inspect a candidate and its evidence before deciding: the screenshot, baseline, and diff, with a terminal the complete output and the colours of each cell, or for an API the HTTP exchange.',
+        'Inspect a candidate and its evidence before deciding: the screenshot, baseline, and diff, with a terminal the complete output and the colours of each cell, a crash diagnostic, or for an API the HTTP exchange.',
       inputSchema: schema({ id: string }, ['id']),
       async run(input) {
         const candidate = (await pendingCandidates(session, sessionIds)).find((item) => item.id === input.id);
         if (!candidate) return { ...response('Unknown or decided candidate'), isError: true };
         const { capture, ...evidence } = candidate.evidence;
+        if (capture.kind === 'diagnostic')
+          return {
+            content: [
+              { type: 'text', text: JSON.stringify({ ...candidate, evidence }, null, 2) },
+              ...(await evidenceParts(session.root, capture)),
+            ],
+          };
         if (capture.kind === 'http') {
           // The exchange is text, so the model reads it as the server sent it, in the one part.
           const record = JSON.stringify({ ...candidate, evidence }, null, 2);
@@ -256,6 +265,7 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
         const siblings = sameFingerprint(pending, chosen);
         const candidates = [...chosen, ...siblings];
         const ids = candidates.map((item) => item.id);
+        const sightings = new Set(candidates.map((item) => item.sessionId)).size;
         const first = candidates[0]!;
         const now = new Date().toISOString();
         // A named issue wins; otherwise the same fingerprint means the same issue.
@@ -265,11 +275,11 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
         }
         let issue: Issue;
         if (existing) {
-          // One more occurrence per judging, however many candidates it merges.
+          // Same-fingerprint siblings can span several eligible sessions.
           issue = {
             ...existing,
             candidateIds: [...new Set([...existing.candidateIds, ...ids])],
-            occurrences: existing.occurrences + 1,
+            occurrences: existing.occurrences + sightings,
             lastSeenAt: now,
             ...(existing.status === 'fixed'
               ? {
@@ -299,7 +309,7 @@ export function judgeTools(session: AgentSession, sessionIds: string[], runtimeL
               ...(session.workspace.profile && { reproProfile: session.workspace.profile }),
             },
             judgement: { by: runtimeLabel, reason: input.reason.trim(), at: now },
-            occurrences: 1,
+            occurrences: sightings,
             firstSeenAt: now,
             lastSeenAt: now,
           };

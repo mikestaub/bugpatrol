@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
   type BugpatrolConfig,
@@ -8,18 +7,19 @@ import {
   type FixProposal,
   fixerAttempts,
   type Issue,
+  isSessionEligible,
   judgedRetests,
   type Retest,
   type RetestCapture,
   type RetestOutcome,
   type RoutineStep,
 } from '@bugpatrol/core';
-import { type Driver, createDriver as makeDriver } from '@bugpatrol/drivers';
+import type { createDriver as makeDriver } from '@bugpatrol/drivers';
+import { withAppSession } from '../app-session.js';
 import { externalBackend } from '../deploy.js';
 import { screenshotOf } from '../evidence.js';
 import { closeOnGitHub } from '../github.js';
 import { readGuide } from '../guide.js';
-import { startApp } from '../lifecycle.js';
 import { explorerRetestSystem, judgeRetestSystem } from '../prompts.js';
 import { createRuntime as makeRuntime } from '../runtime/index.js';
 import { AgentSession } from '../session.js';
@@ -84,6 +84,7 @@ async function loadRetestTargets(workspace: Workspace, issue: Issue): Promise<Ca
   if (ids.size && targets.length < 6) {
     const found = new Map<string, Candidate>();
     for (const session of await workspace.listSessions(Infinity)) {
+      if (!isSessionEligible(session)) continue;
       for (const candidate of await workspace.readCandidates(session.id)) {
         if (ids.has(candidate.id)) found.set(candidate.id, candidate);
       }
@@ -141,8 +142,6 @@ export async function retestFix(
   }
   const runtime = deps.createRuntime ?? makeRuntime;
   const vars = new Vars(config.app.secrets);
-  let app: Awaited<ReturnType<typeof startApp>> | undefined;
-  let driver: Driver | undefined;
   let restore = async () => {};
   try {
     // A worktree made before this rule existed has no .env links yet.
@@ -155,63 +154,65 @@ export async function retestFix(
         maxBuffer: 4 * 1024 * 1024,
       });
     }
-    app = await startApp(config.app, {
-      root,
-      vars,
-      emit: deps.onLog,
-      source: options.build === 'main' ? undefined : fix.worktree,
-      profile: config.profile,
-    });
-    driver = (deps.createDriver ?? makeDriver)(
-      config,
-      vars.resolveStrict.bind(vars),
-      (value) => vars.redact(value) as string,
-      options.build === 'main' ? resolve(root, config.app.source) : fix.worktree,
-      app.contract,
-      app.writes,
-      root,
+    await withAppSession(
+      {
+        root,
+        config,
+        vars,
+        emit: deps.onLog,
+        createDriver: deps.createDriver,
+        source: options.build === 'main' ? undefined : fix.worktree,
+      },
+      async (driver) => {
+        const record = await workspace.startSession('explorer');
+        retest.explorerSessionId = record.id;
+        const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, deps.onLog);
+        deps.onSession?.(session);
+        const explorerRuntime = runtime(config.agents.explorer.use);
+        await session.activity(`Retesting ${issue.title}`, 0, explorerRuntime.label);
+        session.emit({ kind: 'session-start', summary: `Retesting the fix for: ${issue.title}` });
+        let outcome: RoleOutcome | undefined;
+        try {
+          const instructions = (await readGuide(root, config)).text ?? '';
+          outcome = await captureTargets(session, explorerRuntime, targets, {
+            replay: { save: false, onFixBuild: !options.build },
+            system: explorerRetestSystem(
+              config.app.platform,
+              instructions,
+              lessonsFor(await workspace.readMemory(), 'explorer'),
+              driver.platformNote?.(),
+            ).replace(
+              'a build with a proposed fix',
+              options.build === 'main' ? 'the main build after a merged fix' : 'a build with a proposed fix',
+            ),
+            prompt: `Issue: ${issue.title}\nSeverity: ${issue.severity}\n${issue.body}\nTargets:\n${targetLines(targets)}`,
+          });
+        } finally {
+          const cost = outcome?.costUsd ?? 0;
+          const explorerStop = outcome?.stop ?? 'done';
+          retest.after = targets[0]?.capture.after;
+          retest.note = targets[0]?.capture.note;
+          retest.costUsd = (retest.costUsd ?? 0) + cost;
+          await workspace.endSession(record.id, {
+            summary:
+              `Retest capture: ${retest.note ?? 'No capture'}` +
+              (explorerStop === 'done' ? '' : `; stopped: ${explorerStop}`),
+            ...session.infrastructureFailure(),
+            steps: outcome?.steps ?? 0,
+            costUsd: cost,
+          });
+          session.emit({ kind: 'session-end', summary: `Retest capture: ${retest.note ?? 'No capture'}` });
+          await session.idle(cost);
+          await reflectOnSession(root, config, record.id, {
+            vars,
+            createRuntime: deps.createRuntime,
+            onLog: deps.onLog,
+          });
+          deps.onSession?.();
+        }
+        if (session.fatalInfrastructure) throw new Error(session.fatalInfrastructure);
+      },
     );
-    await driver.connect();
-    const record = await workspace.startSession('explorer');
-    retest.explorerSessionId = record.id;
-    const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, deps.onLog);
-    deps.onSession?.(session);
-    const explorerRuntime = runtime(config.agents.explorer.use);
-    await session.activity(`Retesting ${issue.title}`, 0, explorerRuntime.label);
-    session.emit({ kind: 'session-start', summary: `Retesting the fix for: ${issue.title}` });
-    let outcome: RoleOutcome | undefined;
-    try {
-      const instructions = (await readGuide(root, config)).text ?? '';
-      outcome = await captureTargets(session, explorerRuntime, targets, {
-        replay: { save: false, onFixBuild: !options.build },
-        system: explorerRetestSystem(
-          config.app.platform,
-          instructions,
-          lessonsFor(await workspace.readMemory(), 'explorer'),
-        ).replace(
-          'a build with a proposed fix',
-          options.build === 'main' ? 'the main build after a merged fix' : 'a build with a proposed fix',
-        ),
-        prompt: `Issue: ${issue.title}\nSeverity: ${issue.severity}\n${issue.body}\nTargets:\n${targetLines(targets)}`,
-      });
-    } finally {
-      const cost = outcome?.costUsd ?? 0;
-      const explorerStop = outcome?.stop ?? 'done';
-      retest.after = targets[0]?.capture.after;
-      retest.note = targets[0]?.capture.note;
-      retest.costUsd = (retest.costUsd ?? 0) + cost;
-      await workspace.endSession(record.id, {
-        summary:
-          `Retest capture: ${retest.note ?? 'No capture'}` +
-          (explorerStop === 'done' ? '' : `; stopped: ${explorerStop}`),
-        steps: outcome?.steps ?? 0,
-        costUsd: cost,
-      });
-      session.emit({ kind: 'session-end', summary: `Retest capture: ${retest.note ?? 'No capture'}` });
-      await session.idle(cost);
-      await reflectOnSession(root, config, record.id, { vars, createRuntime: deps.createRuntime, onLog: deps.onLog });
-      deps.onSession?.();
-    }
   } catch (error) {
     retest.outcome = 'error';
     retest.reason = `Retest preparation or exploration failed: ${String(error)}`;
@@ -219,15 +220,7 @@ export async function retestFix(
     deps.onLog?.(retest.reason);
     return retest;
   } finally {
-    try {
-      await driver?.close();
-    } finally {
-      try {
-        await app?.stop();
-      } finally {
-        await restore();
-      }
-    }
+    await restore();
   }
   if (!targets.some((target) => target.capture.after)) {
     retest.outcome = 'unclear';

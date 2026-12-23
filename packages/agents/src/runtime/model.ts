@@ -1,4 +1,4 @@
-import { type AgentEvent, ConfigError, type RoleRuntime, usageFrom } from '@bugpatrol/core';
+import { type AgentEvent, ConfigError, InfrastructureError, type RoleRuntime, usageFrom } from '@bugpatrol/core';
 import { MODEL_KEYS, MODEL_ROUTES } from '@bugpatrol/decide';
 import {
   type EventSink,
@@ -348,6 +348,8 @@ export class ModelRuntime implements Runtime {
           ]);
         }
       } catch (error) {
+        // Infrastructure failures must reach the role even if the model would continue.
+        if (error instanceof InfrastructureError) throw error;
         if (Date.now() >= deadline) {
           emit({
             kind: 'tool-result',

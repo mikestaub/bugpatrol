@@ -51,6 +51,7 @@ export type Observation = {
   /** The logical size of the screen the element boxes are in. */
   viewport: { width: number; height: number; scale: number };
   elements: UiElement[];
+  degradedReason?: string;
   /**
    * Web and Electron: visible text rendered in the viewport, including plain
    * copy outside interactive elements, redacted by the driver.
@@ -122,7 +123,34 @@ export type DriverAction =
 /** A response before redaction. See `Driver.lastRaw`. */
 export type RawResponse = { status: number; headers: Record<string, string>; json?: unknown; text: string };
 
+export type CrashReport = { summary: string; path?: string; excerpt: string };
+
+export class AppStartupCrashError extends Error {
+  constructor(readonly report: CrashReport) {
+    super(report.summary);
+  }
+}
+
+export class WindowLostError extends Error {
+  constructor(
+    message?: string,
+    readonly report?: CrashReport,
+  ) {
+    super(message);
+  }
+}
+
+/** Adapters can signal a lost window explicitly or forward a native window error. */
+export function windowLost(error: unknown): boolean {
+  return (
+    error instanceof WindowLostError ||
+    /window[ _-](?:was )?(?:lost|gone|closed|missing|not[ _-]found|disappeared)/i.test(String(error))
+  );
+}
+
 export type ActResult = {
+  /** Delivery failed at the driver boundary. Invalid targets remain ordinary tool errors. */
+  fatalInfrastructure?: boolean;
   ok: boolean;
   /** False when delivery may be partial or a control boundary invalidated the path. */
   retryable?: boolean;
@@ -130,6 +158,7 @@ export type ActResult = {
   captures?: Record<string, string>;
   /** Set when a locator failed and the driver fell back to the point. */
   degraded?: boolean;
+  accessibilityOnly?: boolean;
   error?: string;
   /** The step to record for replay, with a stable locator in place of the ref. */
   step?: RoutineStep;
@@ -151,6 +180,10 @@ export interface AccessibilityNode {
 }
 
 export interface Driver {
+  /** Only a new report for this app, while the transport is healthy. */
+  checkCrashReport?(): Promise<CrashReport | undefined>;
+  onFatalInfrastructure?: (reason: string) => void;
+  platformNote?(): string | undefined;
   readonly viewerUrl?: string;
   readonly controlVersion?: number;
   onControlEvent?: (event: ControlEvent) => void;

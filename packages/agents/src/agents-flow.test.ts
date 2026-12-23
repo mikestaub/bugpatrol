@@ -237,6 +237,8 @@ describe('explorer, replay, and judge', () => {
         severity: 'major',
       });
       expect(repeated.content[0]).toMatchObject({ text: expect.stringContaining('Already filed as') });
+      expect((await f.workspace.listIssues())[0]?.occurrences).toBe(1);
+      await f.session.finishExploration();
       expect((await f.workspace.listIssues())[0]?.occurrences).toBe(2);
       expect((await f.workspace.listIssues())[0]?.judgement.reason).toBe('The save control has no effect.');
       f.screens.home!.color = 240;

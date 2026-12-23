@@ -45,5 +45,6 @@ export type HttpExchange = {
  * exchange as text: an api observation has no pixels (ADR 0008).
  */
 export type Evidence =
+  | { kind: 'diagnostic'; summary: string; path?: string; excerpt: string }
   | { kind: 'image'; screenshot: string; baseline?: string; diff?: string; terminal?: string }
   | { kind: 'http'; exchange: HttpExchange };

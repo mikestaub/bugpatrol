@@ -295,7 +295,9 @@ describe('runPublisher', () => {
         },
       };
       expect(await runPublisher(f.root, f.config, { gh: ghWithIssue(view), createRuntime: () => unexpected })).toEqual(
-        [],
+        view instanceof Error
+          ? [{ kind: 'deferred', issueId: f.issue.id, reason: expect.stringContaining('HTTP 502') }]
+          : [],
       );
       expect(ran).toBe(false);
       expect((await f.workspace.readIssue(f.issue.id))?.publishSkipped).toEqual(skip);
@@ -402,10 +404,37 @@ describe('runPublisher', () => {
       if (args[0] === 'repo') throw Object.assign(new Error('gh failed'), { stderr: 'HTTP 401: Bad credentials' });
       return 'gh version 2';
     };
-    expect(await runPublisher(f.root, f.config, { gh, createRuntime })).toEqual([]);
+    expect(await runPublisher(f.root, f.config, { gh, createRuntime })).toEqual([
+      { kind: 'deferred', issueId: f.issue.id, reason: expect.stringContaining('HTTP 401') },
+    ]);
     expect((await f.workspace.listSessions())[0]?.summary).toContain('HTTP 401: Bad credentials');
     expect((await f.workspace.readIssue(f.issue.id))?.github).toBeUndefined();
   });
+  it('shows crash diagnostics to the publisher and includes them without an image in the issue', async () => {
+    const f = await fixture();
+    const capture = {
+      kind: 'diagnostic' as const,
+      summary: 'Startup crash',
+      path: 'app.log',
+      excerpt: 'App terminated before opening a window',
+    };
+    await f.workspace.saveIssue({ ...f.issue, evidence: { capture } });
+    const viewing: Runtime = {
+      ...runtime,
+      async run(task, emit) {
+        const result = await task.tools.find((tool) => tool.name === 'view_item')!.run({ issue_id: f.issue.id });
+        expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining(capture.excerpt) });
+        return runtime.run(task, emit);
+      },
+    };
+    expect(await runPublisher(f.root, f.config, { createRuntime: () => viewing, dryRun: true })).toMatchObject([
+      { kind: 'issue' },
+    ]);
+    const report = await readFile(join(f.root, '.bugpatrol/runs/publish/iss_1.md'), 'utf8');
+    expect(report).toContain(capture.excerpt);
+    expect(report).not.toContain('## Screenshots');
+  });
+
   it('publishes an API issue with its exchange as an http block, and uploads no file', async () => {
     const f = await fixture();
     await f.workspace.saveIssue({

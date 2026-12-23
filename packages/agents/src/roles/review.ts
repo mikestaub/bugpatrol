@@ -19,7 +19,7 @@ import {
   type ReviewVerdict,
   type Severity,
 } from '@bugpatrol/core';
-import { type Driver, createDriver as makeDriver } from '@bugpatrol/drivers';
+import { createEnvironment, type Driver, createDriver as makeDriver } from '@bugpatrol/drivers';
 import { type Capabilities, detectCapabilities } from '../capabilities.js';
 import { readExchanges, screenshotOf } from '../evidence.js';
 import { defaultGh, ensureAssetsBranch, type Gh, ghReady, limitBody, uploadImage } from '../github.js';
@@ -857,11 +857,17 @@ async function withBuild<T>(
 ): Promise<T> {
   const { root, config } = ctx;
   return withWorktree(ctx, name, commit, async (worktree) => {
+    // Reuse a provisioned desktop across fresh() calls only when setup needs one.
+    const environment = [...config.app.setup, ...config.app.teardown].some((step) => step.on === 'env')
+      ? createEnvironment(config, { root })
+      : undefined;
     let app: Awaited<ReturnType<typeof startApp>> | undefined;
     let driver: Driver | undefined;
     try {
       const vars = new Vars(config.app.secrets);
+      await environment?.provision();
       app = await startApp(config.app, {
+        environment,
         root,
         vars,
         emit: ctx.log,
@@ -881,6 +887,7 @@ async function withBuild<T>(
           return file;
         },
       });
+      await environment?.afterSetup(app.captures);
       const connect = async () => {
         await driver?.close();
         driver = undefined;
@@ -892,6 +899,8 @@ async function withBuild<T>(
           app?.contract,
           app?.writes,
           root,
+          environment,
+          vars.resolveDeclared.bind(vars),
         );
         driver = next;
         await next.connect();
@@ -903,7 +912,11 @@ async function withBuild<T>(
       try {
         await driver?.close();
       } finally {
-        await app?.stop();
+        try {
+          await app?.stop();
+        } finally {
+          await environment?.dispose();
+        }
       }
     }
   });
@@ -969,6 +982,7 @@ async function exploreHead(
             session.emit,
           ),
       );
+      if (session.fatalInfrastructure) throw new InfrastructureError(session.fatalInfrastructure);
       // "No problem found" from an explorer that did not run would be a false review. One that ran out of
       // time after it tested something tested part of the change, as one that ran out of steps.
       if (outcome.stop === 'error' || (outcome.stop === 'timeout' && !outcome.steps))
@@ -999,7 +1013,12 @@ async function exploreHead(
       const down = serverDown();
       return { candidates, ...(down ? { down } : {}) };
     } catch (error) {
-      await workspace.endSession(record.id, { status: 'failed', summary: String(error) });
+      await workspace.endSession(record.id, {
+        status: 'failed',
+        eligibility: 'quarantined',
+        fatalInfrastructure: session.fatalInfrastructure,
+        summary: String(error),
+      });
       await session.idle();
       throw error;
     } finally {
@@ -1061,7 +1080,13 @@ async function captureBase(
         review.costUsd += cost;
         const reached = targets.filter((target) => target.capture.reached).length;
         const done = `Reached ${reached} of ${targets.length} flow(s) on the base of PR #${pr.number}`;
-        await workspace.endSession(record.id, { summary: done, steps, costUsd: cost });
+        await workspace.endSession(record.id, {
+          summary: done,
+          steps,
+          costUsd: cost,
+          ...session.infrastructureFailure(),
+        });
+        if (session.fatalInfrastructure) failure = { reason: session.fatalInfrastructure, all: true };
         session.emit({ kind: 'session-end', summary: done });
         await session.idle(cost);
         opts.onSession?.();
@@ -1844,6 +1869,11 @@ export async function reviewPullRequest(
   number: number,
   opts: ReviewOptions = {},
 ): Promise<PrReview> {
+  const strategy = config.app.connect.cua?.environment ?? 'xvfb';
+  if ((typeof strategy === 'string' ? strategy : strategy.kind) !== 'xvfb')
+    throw new ConfigError(
+      'Review only supports the default xvfb environment because it relaunches the app during comparison.',
+    );
   if (!opts.dryRun && !config.agents.github.enabled)
     throw new ConfigError(
       'GitHub is off. Set agents.github.enabled: true in .bugpatrol/bugpatrol.yml, ' +

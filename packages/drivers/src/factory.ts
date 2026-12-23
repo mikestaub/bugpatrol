@@ -9,6 +9,7 @@ import { CliDriver, PRIVATE_DIR } from './cli.js';
 import { CuaDriver } from './cua/driver.js';
 import { ElectronDriver } from './electron.js';
 import { launchElectron } from './electron-launch.js';
+import type { Environment } from './environment/types.js';
 import { MaestroDriver } from './maestro.js';
 import { type ReadOnlyOptions, WriteLog } from './readonly.js';
 import type { Driver } from './types.js';
@@ -76,6 +77,8 @@ export function createDriver(
   contract?: Contract,
   writes?: WriteLog,
   root: string = source,
+  environment?: Environment,
+  resolveDeclared?: (value: string) => string,
 ): Driver {
   const { platform, connect } = config.app;
   const readOnly = readOnlyOptions(config.app, writes);
@@ -94,17 +97,31 @@ export function createDriver(
   }
   if (platform === 'desktop') {
     if (!connect.cua) throw new ConfigError('Desktop driver requires app.connect.cua.launch');
-    return new CuaDriver({
-      ...connect.cua,
-      command: vars(connect.cua.command),
-      windowManager: vars(connect.cua.windowManager),
-      launch: vars(connect.cua.launch),
-      args: connect.cua.args.map((arg) => arg.split(PRIVATE_DIR).map(vars).join(PRIVATE_DIR)),
-      windowTitle: connect.cua.windowTitle ? vars(connect.cua.windowTitle) : undefined,
-      viewport: config.viewports[0]!,
-      redact,
-      ...(readOnly ? { writes: readOnly.log } : {}),
-    });
+    const strategy = connect.cua.environment;
+    if (typeof strategy === 'object' && strategy.kind === 'lume-vm' && environment?.name !== 'lume-vm')
+      throw new ConfigError('Lume desktop requires a provisioned VM');
+    const guest =
+      resolveDeclared ??
+      ((text: string) => {
+        if (/\$\{|\{\{/.test(text)) throw new ConfigError('Desktop placeholders require a declared variable resolver');
+        return text;
+      });
+    return new CuaDriver(
+      {
+        ...connect.cua,
+        command: vars(connect.cua.command),
+        windowManager: vars(connect.cua.windowManager),
+        launch: connect.cua.launch ? guest(connect.cua.launch) : undefined,
+        bundleId: environment?.bundleId ?? (connect.cua.bundleId ? guest(connect.cua.bundleId) : undefined),
+        args: connect.cua.args.map((arg) => arg.split(PRIVATE_DIR).map(guest).join(PRIVATE_DIR)),
+        windowTitlePattern: connect.cua.windowTitlePattern ? guest(connect.cua.windowTitlePattern) : undefined,
+        windowTitle: connect.cua.windowTitle ? guest(connect.cua.windowTitle) : undefined,
+        viewport: config.viewports[0]!,
+        redact,
+        ...(readOnly ? { writes: readOnly.log } : {}),
+      },
+      environment,
+    );
   }
   if (platform === 'api') {
     const url = connect.url ?? config.run?.url;

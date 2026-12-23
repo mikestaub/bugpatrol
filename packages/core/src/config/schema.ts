@@ -14,6 +14,41 @@ function validRegex(value: string): boolean {
   }
 }
 
+const lumeVm = z.strictObject({
+  kind: z.literal('lume-vm'),
+  baseImage: z.string().regex(/^[a-zA-Z0-9_][\w.-]*$/),
+  user: z
+    .string()
+    .regex(/^[a-zA-Z_][\w.-]*$/)
+    .default('lume'),
+  sshKeyPath: z.string().min(1).default('.bugpatrol/lume/id_ed25519'),
+  knownHostsPath: z.string().min(1).default('.bugpatrol/lume/known_hosts'),
+  hostKeyAlias: z
+    .string()
+    .regex(/^[\w.-]+$/)
+    .default('bugpatrol-lume-vm'),
+  lumeCommand: z.string().min(1).default('lume'),
+  pinnedLumeVersion: z.string().min(1).optional(),
+  network: z.enum(['nat-blocked', 'open']).default('nat-blocked'),
+  pfAnchor: z
+    .string()
+    .regex(/^[\w./-]+$/)
+    .default('bugpatrol-lume'),
+  cuaDriverPath: z.string().startsWith('/').default('/Users/lume/.local/bin/cua-driver'),
+  guestLogs: z.array(z.string().min(1)).default([]),
+  probePublicHost: z.url({ protocol: /^https$/ }).default('https://1.1.1.1'),
+  probeGatewayHost: z.ipv4().optional(),
+  probeHostPort: z
+    .number()
+    .int()
+    .min(1)
+    .max(65535)
+    .refine((port) => port !== 22)
+    .default(445),
+  sessionTtlSeconds: z.number().int().positive().max(86400).default(7200),
+  startupCrashWaitMs: z.number().int().nonnegative().default(30000),
+});
+
 export const viewportSchema = z.strictObject({
   name: z.string(),
   width: z.number().int().positive(),
@@ -161,11 +196,14 @@ export const determinismSchema = z
  * as secrets: they are redacted from every log and never sent to a model,
  * unless `public` names them.
  */
-export const appCommandSchema = z
+const runStep = z
   .strictObject({
     run: z.string(),
+    on: z.enum(['host', 'env']).default('host'),
+    env: z.record(z.string(), z.string()).default({}),
+    inheritEnv: z.boolean().default(true),
     cwd: z.string().optional(),
-    capture: z.record(z.string(), z.string()).prefault({}),
+    capture: z.record(z.string(), z.string().refine(validRegex)).prefault({}),
     /**
      * Captures that are not secrets, such as a port or a terminal size. They
      * are used like any capture, and redaction leaves them alone, so a short
@@ -175,7 +213,7 @@ export const appCommandSchema = z
     /** Keep the process alive for the session instead of waiting for it to exit. */
     background: z.boolean().default(false),
     /** Background only: wait until this regex matches the output. */
-    readyWhen: z.string().optional(),
+    readyWhen: z.string().refine(validRegex).optional(),
     timeoutMs: z
       .number()
       .int()
@@ -187,6 +225,19 @@ export const appCommandSchema = z
       if (!(name in command.capture))
         ctx.addIssue({ code: 'custom', path: ['public'], message: `${name} is not a capture of this command` });
   });
+
+const copyStep = z.strictObject({
+  readyWhen: z.never().optional(),
+  copy: z.strictObject({ from: z.string().min(1), to: z.string().min(1) }),
+  on: z.literal('env').default('env'),
+  timeoutMs: z
+    .number()
+    .int()
+    .positive()
+    .default(10 * 60 * 1000),
+});
+
+export const appCommandSchema = z.union([runStep, copyStep]);
 
 export const appSchema = z
   .strictObject({
@@ -280,12 +331,21 @@ export const appSchema = z
           .optional(),
         /** API: the preview deploy of a pull request, with {{PR_NUMBER}}. Reserved; nothing reads it yet. */
         preview: z.string().optional(),
-        /** Linux desktop: a private Xvfb/DBus session; never the host display. */
+        /** Isolated desktop with a private display or disposable VM. */
         cua: z
           .strictObject({
+            environment: z
+              .union([z.literal('xvfb'), z.strictObject({ kind: z.literal('xvfb') }), lumeVm])
+              .default('xvfb'),
             command: z.string().default('cua-driver'),
             windowManager: z.string().default('openbox'),
-            launch: z.string().min(1),
+            launch: z.string().min(1).optional(),
+            bundleId: z.string().min(1).optional(),
+            visibleOnly: z.boolean().optional(),
+            windowTitlePattern: z.string().refine(validRegex).optional(),
+            maxImageDimension: z.number().int().nonnegative().default(0),
+            maxElements: z.number().int().positive().default(300),
+            cuaDriverVersion: z.string().min(1).optional(),
             deliveryMode: z.enum(['background', 'foreground']).default('background'),
             args: z.array(z.string()).default([]),
             windowTitle: z.string().optional(),
@@ -297,6 +357,7 @@ export const appSchema = z
               })
               .prefault({}),
           })
+          .refine((cua) => cua.launch || cua.bundleId, 'Desktop driver requires app.connect.cua.launch or bundleId')
           .optional(),
         /**
          * Web and Electron: origins besides the app's that the explorer may
@@ -555,6 +616,8 @@ export const agentsSchema = z
       .strictObject({
         ...roleBase,
         use: runtimeFor('explorer', { runtime: 'model' }),
+        /** Desktop apps: save `recording.mp4` in the folder of each explore and patrol session. Needs ffmpeg. */
+        record: z.boolean().default(false),
         /** Full coverage needs many actions: one step is one tool call. */
         maxSteps: z.number().int().positive().default(150),
         /**
@@ -773,6 +836,23 @@ export const bugpatrolConfigSchema = z
     logs: z.array(logSourceSchema).default([]),
   })
   .superRefine((config, ctx) => {
+    if (config.app.platform !== 'desktop') {
+      for (const phase of ['setup', 'teardown'] as const)
+        config.app[phase].forEach((step, index) => {
+          if (step.on === 'env')
+            ctx.addIssue({
+              code: 'custom',
+              path: ['app', phase, index, 'on'],
+              message: 'An on: env step requires a desktop environment',
+            });
+        });
+    }
+    if (config.app.platform === 'desktop' && !config.app.connect.cua)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['app', 'connect', 'cua'],
+        message: 'Desktop driver requires app.connect.cua.launch or bundleId',
+      });
     if ((config.app.platform === 'web' || config.app.platform === 'api') && !config.run && !config.app.connect.url) {
       ctx.addIssue({
         code: 'custom',

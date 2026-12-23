@@ -121,6 +121,7 @@ export type RoutineStep = (
   /** CLI: one step of a program that stays open across steps, such as a full screen terminal UI. */
   | ({ kind: 'session' } & SessionOp)
 ) & {
+  accessibilityOnly?: boolean;
   at?: string;
   /** Exact checks on the result of this step. A routine replay fails at the first step whose checks fail. */
   assert?: Assertion[];
@@ -845,7 +846,34 @@ export type AgentsFile = {
   agents: AgentStatus[];
 };
 
+export type SessionOutcome = 'tested' | 'partial' | 'not tested';
+
+export type PatrolRun = {
+  guestNetwork?: 'open' | 'nat-blocked';
+  id: string;
+  night: string;
+  startedAt: string;
+  revision?: string;
+  sessions: { id: string; status: SessionOutcome; reason: string }[];
+  delivery: ({ operation: 'publish' | 'sync'; issueId?: string } & (
+    | { status: 'published' | 'synced' }
+    | { status: 'deferred' | 'failed' | 'skipped'; reason: string }
+  ))[];
+  problems: string[];
+};
+
+/** Older records predate eligibility. Managed explorations start quarantined until finalized. */
+export function isSessionEligible(session: SessionSummary): boolean {
+  return !session.fatalInfrastructure && session.eligibility !== 'quarantined' && session.status !== 'failed';
+}
+
 export type SessionSummary = {
+  guestNetwork?: 'open' | 'nat-blocked';
+  eligibility?: 'eligible' | 'quarantined';
+  night?: string;
+  outcomeStatus?: SessionOutcome;
+  outcomeReason?: string;
+  fatalInfrastructure?: string;
   version: 1;
   id: string;
   role: AgentRole;

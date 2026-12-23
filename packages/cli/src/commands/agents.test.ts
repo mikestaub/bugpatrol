@@ -1,9 +1,10 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseConfig } from '@bugpatrol/core';
-import { describe, expect, it } from 'vitest';
-import { parseAgentFlags, preflight, staleSessions } from './agents.js';
+import * as agents from '@bugpatrol/agents';
+import { ExitCode, parseConfig } from '@bugpatrol/core';
+import { describe, expect, it, vi } from 'vitest';
+import { parseAgentFlags, preflight, runAgentCommand, staleSessions } from './agents.js';
 
 describe('preflight', () => {
   const bin = mkdtempSync(join(tmpdir(), 'bugpatrol-bin-'));
@@ -98,4 +99,59 @@ describe('judge session selection', () => {
     const sessions = [{ id: 'same', revision: 'abc' }, { id: 'unknown' }];
     expect(staleSessions(sessions, null)).toEqual([]);
   });
+});
+
+describe('patrol --once', () => {
+  it.each([
+    ['No sessions tested', ExitCode.Infrastructure],
+    ['ses_1 not tested: no window', ExitCode.Infrastructure],
+    ['ses_1 partial: driver disconnected', ExitCode.Infrastructure],
+    ['sync failed: repository unavailable', ExitCode.Infrastructure],
+    ['iss_1 was not published: lookup failed', ExitCode.Infrastructure],
+    ['', ExitCode.Clean],
+  ] as const)('maps %s to exit %s', async (problem, code) => {
+    const previous = process.exitCode;
+    process.exitCode = 0;
+    try {
+      const config = parseConfig({
+        version: 1,
+        app: { connect: { url: 'fake://home' } },
+        agents: {
+          judge: { enabled: false },
+          fixer: { enabled: false },
+          explorer: { use: { runtime: 'cli', command: 'sh' } },
+        },
+      });
+      vi.spyOn(agents, 'detectCapabilities').mockResolvedValue({});
+      const patrol = vi.spyOn(agents, 'runPatrol').mockResolvedValue({ problems: problem ? [problem] : [], runs: [] });
+      const log = vi.fn();
+      await runAgentCommand('patrol', ['--once'], '.', config, log);
+      expect(patrol).toHaveBeenCalledWith(expect.objectContaining({ once: true }));
+      expect(process.exitCode).toBe(code);
+      if (problem) expect(log).toHaveBeenCalledWith(expect.stringContaining(problem));
+    } finally {
+      vi.restoreAllMocks();
+      process.exitCode = previous;
+    }
+  });
+});
+
+it('refuses a quarantined explorer even when judge names the session explicitly', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bugpatrol-judge-'));
+  try {
+    const config = parseConfig({
+      version: 1,
+      app: { connect: { url: 'fake://home' } },
+      agents: { judge: { use: { runtime: 'cli', command: 'sh' } } },
+    });
+    const workspace = new agents.Workspace(root);
+    const record = await workspace.startSession('explorer', 'abc', 'night');
+    await workspace.endSession(record.id, { eligibility: 'quarantined', candidates: 1 });
+    await expect(runAgentCommand('judge', ['--session', record.id], root, config, () => {})).rejects.toThrow(
+      'No explorer session',
+    );
+    expect(await workspace.listSessions()).toHaveLength(1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -12,6 +12,7 @@ coverage/
 # `.bugpatrol/runs/` misses `examples/*/.bugpatrol/runs/`. The `**/` prefix
 # applies it at every depth.
 **/.bugpatrol/runs/
+**/.bugpatrol/lume/
 
 # The fixture workspace that the review-smoke-dashboard and review-smoke-cli setups write.
 /.review-smoke/

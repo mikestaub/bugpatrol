@@ -1,5 +1,6 @@
-import { accessSync, constants } from 'node:fs';
-import { basename, delimiter, join } from 'node:path';
+import { basename } from 'node:path';
+
+export { onPath } from '@bugpatrol/core';
 
 /** The first word of a shell command that names a program, past any `NAME=value`. */
 export function commandProgram(command: string): string | undefined {
@@ -53,18 +54,4 @@ export function withheldKeys(command: string, env: NodeJS.ProcessEnv = process.e
 
 export function isCodex(program: string): boolean {
   return basename(program) === 'codex';
-}
-
-export function onPath(program: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const candidates = program.includes('/')
-    ? [program]
-    : (env.PATH ?? '').split(delimiter).map((dir) => join(dir, program));
-  return candidates.some((file) => {
-    try {
-      accessSync(file, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
 }

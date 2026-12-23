@@ -5,6 +5,7 @@ import {
   type Candidate,
   type FixProposal,
   type Issue,
+  isSessionEligible,
   judgedRetests,
   paths,
 } from '@bugpatrol/core';
@@ -36,7 +37,7 @@ import { lessonsFor, Workspace } from '../workspace.js';
 /** `unpublished`: the run had the item and ended without publishing or skipping it. */
 export type PublishOutcome = {
   issueId: string;
-  kind: 'pr' | 'issue' | 'skipped' | 'unpublished';
+  kind: 'pr' | 'issue' | 'skipped' | 'unpublished' | 'deferred';
   url?: string;
   reason?: string;
 };
@@ -82,6 +83,7 @@ async function candidatesFor(workspace: Workspace, issue: Issue): Promise<Candid
   if (!ids.size) return [];
   const found = new Map<string, Candidate>();
   for (const session of await workspace.listSessions(Infinity)) {
+    if (!isSessionEligible(session)) continue;
     for (const candidate of await workspace.readCandidates(session.id))
       if (ids.has(candidate.id)) found.set(candidate.id, candidate);
     if (found.size === ids.size) break;
@@ -152,6 +154,11 @@ async function reuseFiled(
       }
       await workspace.saveIssue(issue);
     } catch (error) {
+      outcomes.push({
+        issueId: issue.id,
+        kind: 'deferred',
+        reason: `GitHub fingerprint lookup or update failed: ${String(error)}`,
+      });
       onLog?.(`GitHub lookup of ${issue.id} failed, so it waits for the next run: ${String(error)}`);
     }
   }
@@ -168,6 +175,7 @@ async function recheckFalseSkips(
   gh: Gh,
   repo: string,
   items: Item[],
+  outcomes: PublishOutcome[],
   onLog?: (message: string) => void,
 ): Promise<Item[]> {
   const kept: Item[] = [];
@@ -189,6 +197,11 @@ async function recheckFalseSkips(
       }
       kept.push(item);
     } catch (error) {
+      outcomes.push({
+        issueId: item.issue.id,
+        kind: 'deferred',
+        reason: `GitHub issue lookup failed: ${String(error)}`,
+      });
       onLog?.(`GitHub lookup of #${own} failed, so ${item.issue.id} waits for the next run: ${String(error)}`);
     }
   }
@@ -231,7 +244,11 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
       const record = await workspace.startSession('judge');
       await workspace.endSession(record.id, { summary: ready.reason });
       deps.onLog?.(ready.reason);
-      return [];
+      return [...regressions, ...items.map((item) => item.issue)].map((issue) => ({
+        issueId: issue.id,
+        kind: 'deferred',
+        reason: ready.reason,
+      }));
     }
     resolved = { repo: ready.repo, defaultBranch: ready.defaultBranch };
     const handled = await reuseFiled(
@@ -246,6 +263,7 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
       gh,
       resolved.repo,
       items.filter((item) => item.kind === 'pr' || !handled.has(item.issue.id)),
+      outcomes,
       deps.onLog,
     );
     if (!items.length) return outcomes;
@@ -336,7 +354,7 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
       },
       {
         name: 'view_item',
-        description: 'Review an item and its before and after captures: screenshots, or HTTP exchanges for an API.',
+        description: 'Review an item and its evidence, including screenshots, crash diagnostics and HTTP exchanges.',
         inputSchema: schema({ issue_id: string }, ['issue_id']),
         async run(input) {
           const item = get(String(input.issue_id));
@@ -352,7 +370,7 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
             { type: 'text', text: vars.redact(text) as string },
           ];
           const { capture } = item.issue.evidence;
-          if (capture.kind === 'http') content.push(...(await evidenceParts(root, capture)));
+          if (capture.kind !== 'image') content.push(...(await evidenceParts(root, capture)));
           for (const path of [...before, ...after]) content.push(...(await captureParts(root, path)));
           return { content };
         },
@@ -417,7 +435,8 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
               for (const path of pathsFor(item, candidates)) urls.set(path, path);
             } else {
               resolved ??= await resolveRepo(gh, config, resolve(root, config.app.source));
-              if (!assetsReady) {
+              const images = [...pathsFor(item, candidates)].filter((file) => !isExchangeFile(file));
+              if (images.length && !assetsReady) {
                 await ensureAssetsBranch(gh, resolved.repo, config.agents.github.assetsBranch);
                 assetsReady = true;
               }
@@ -425,8 +444,8 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
                 await ensureLabels(gh, resolved.repo, config.agents.github.labels);
                 labelsReady = true;
               }
-              // An exchange is text in the body, not an uploaded file.
-              for (const path of [...pathsFor(item, candidates)].filter((file) => !isExchangeFile(file)))
+              // Exchanges and diagnostics are inline text.
+              for (const path of images)
                 urls.set(
                   path,
                   await uploadImage(
@@ -568,9 +587,12 @@ export async function runPublisher(root: string, config: BugpatrolConfig, deps: 
     session.emit({ kind: 'error', summary: `GitHub publishing failed: ${String(error)}` });
     deps.onLog?.(`GitHub publishing failed: ${String(error)}`);
   } finally {
-    // A cancelled session is a deliberate stop, and the items wait for the next run.
-    const left = session.cancelled ? [] : items.filter((item) => !done.has(item.issue.id));
+    const left = items.filter((item) => !done.has(item.issue.id));
     for (const { issue } of left) {
+      if (session.cancelled) {
+        outcomes.push({ issueId: issue.id, kind: 'deferred', reason: 'Publication interrupted' });
+        continue;
+      }
       const error = publishErrors.get(issue.id);
       outcomes.push({
         issueId: issue.id,

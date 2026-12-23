@@ -13,7 +13,7 @@ export type Deploy = { commit: string } | { pending: string };
  * branch says nothing about what it runs.
  */
 export function externalBackend(app: AppConfig): boolean {
-  return app.platform === 'api' && !app.setup.some((step) => step.background);
+  return app.platform === 'api' && !app.setup.some((step) => 'run' in step && step.background);
 }
 
 /**

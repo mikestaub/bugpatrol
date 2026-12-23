@@ -572,11 +572,13 @@ async function runOne(
   const { capture } = issue.evidence;
   // An API exchange is text, so the fixer reads it here; a screenshot is a file to open.
   const evidence =
-    capture.kind === 'http'
-      ? httpBlock(capture.exchange)
-      : (['screenshot', 'baseline', 'diff'] as const)
-          .flatMap((key) => (capture[key] ? [`${key}: ${resolve(session.root, capture[key])}`] : []))
-          .join('\n');
+    capture.kind === 'diagnostic'
+      ? [capture.summary, capture.excerpt].join('\n')
+      : capture.kind === 'http'
+        ? httpBlock(capture.exchange)
+        : (['screenshot', 'baseline', 'diff'] as const)
+            .flatMap((key) => (capture[key] ? [`${key}: ${resolve(session.root, capture[key])}`] : []))
+            .join('\n');
   const steps = (issue.evidence.steps ?? []).map((step, index) => `${index + 1}. ${stepWords(step)}`);
   const repro = `Run the routine ${issue.evidence.routineId ?? '(none)'}, then:\n${steps.join('\n')}`;
   const after = last?.captures?.length
