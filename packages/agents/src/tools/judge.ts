@@ -207,9 +207,17 @@ export function judgeTools(
             `${record}\n\n${formatHttpExchange(capture.exchange)}\n\nSESSION TIMELINE\n${timelineText || '(none recorded)'}`,
           );
         }
+        // A friction report is judged against the person and goal the explorer played, which only its summary states.
+        const played =
+          candidate.lens === 'friction'
+            ? (await session.workspace.readSession(candidate.sessionId))?.summary
+            : undefined;
         return {
           content: [
             { type: 'text', text: JSON.stringify(candidate, null, 2) },
+            ...(played
+              ? [{ type: 'text' as const, text: `EXPLORER SESSION SUMMARY (the person, goal and counts)\n${played}` }]
+              : []),
             ...(await evidenceParts(session.root, capture)),
           ],
         };

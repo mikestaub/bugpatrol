@@ -126,6 +126,20 @@ describe('parseConfig', () => {
     ).toThrow(/app\.teardown\.0: Unknown key `cmd`\. Use `run`/);
   });
 
+  it('takes the friction lens for a screen app and refuses it for an API', () => {
+    expect(parseConfig(minimal).agents.explorer.lens).toBe('defects');
+    expect(parseConfig({ ...minimal, agents: { explorer: { lens: 'friction' } } }).agents.explorer.lens).toBe(
+      'friction',
+    );
+    expect(() =>
+      parseConfig({
+        version: 1,
+        app: { platform: 'api', connect: { url: 'http://x' } },
+        agents: { explorer: { lens: 'friction' } },
+      }),
+    ).toThrow(/agents\.explorer\.lens/);
+  });
+
   it('rejects an unknown key anywhere a user writes one, rather than dropping it', () => {
     const app = { connect: { url: 'http://x' } };
     for (const [raw, where] of [

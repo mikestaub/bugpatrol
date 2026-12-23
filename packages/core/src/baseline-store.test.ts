@@ -43,9 +43,11 @@ describe('BaselineStore', () => {
     store.save();
 
     const reloaded = BaselineStore.load(root, 'sha256:bbb');
+    expect(reloaded.keys()).toEqual([baselineKeyFor('/x', 'desktop')]);
     expect(reloaded.isStaleFor('sha256:bbb')).toBe(true);
     expect(reloaded.invalidateAll('sha256:bbb')).toBe(1);
     expect(reloaded.count).toBe(0);
+    expect(reloaded.keys()).toEqual([]);
   });
 
   it('is not stale when empty, so a fresh repo does not report an invalidation', () => {

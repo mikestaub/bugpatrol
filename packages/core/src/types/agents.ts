@@ -281,6 +281,8 @@ export type Candidate = {
    * alone, so they are always false.
    */
   blocking?: boolean;
+  /** Set when the explorer played a person with a goal (the friction lens): the judge applies the friction rules to it. */
+  lens?: 'friction';
   /** When the evidence was captured, where that is earlier than the report of it (explorer reports). */
   observedAt?: string;
   createdAt: string;

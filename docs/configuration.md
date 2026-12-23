@@ -62,6 +62,7 @@ agents:
   explorer:
     maxSteps: 150               # one step is one tool call, a hard cap; full coverage needs many
     record: false               # desktop apps: true saves recording.mp4 for each session (needs ffmpeg; not macOS guests)
+    # lens: friction            # play the persona and goal of the app guide and report what the goal costs; see detection-rubric
     budgetUsd: 5                # optional: a cost limit for one session in USD; no limit by default
     use: claude                 # a local agent CLI: claude | codex | kimi | opencode | pi
   judge:

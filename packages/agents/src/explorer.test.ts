@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixtureSpecPath, startFixtureApi } from '@bugpatrol/api-fixture';
 import { buildContract, caseKey, loadSpec, sweepCases } from '@bugpatrol/contract';
-import { type EndpointKey, parseConfig, type RoutineStep } from '@bugpatrol/core';
+import { type Candidate, type EndpointKey, parseConfig, type RoutineStep } from '@bugpatrol/core';
 import { createDriver } from '@bugpatrol/drivers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { explorerPrompt, explorerSystem, judgeReviewSystem, judgeSystem } from './prompts.js';
+import { explorerPrompt, explorerSystem, judgePrompt, judgeReviewSystem, judgeSystem } from './prompts.js';
 import { replaySteps } from './replay.js';
 import { runExplorer, wasBlocked } from './roles/explorer.js';
 import { AgentSession } from './session.js';
@@ -215,6 +215,37 @@ describe('a cli wait', () => {
     expect(waitTimeoutMs(60_000, 30_000)).toBe(30_000);
     expect(waitTimeoutMs(600_000, 600_000)).toBe(600_000);
     expect(waitTimeoutMs(120_000)).toBe(5000);
+  });
+});
+
+describe('the friction lens', () => {
+  it('plays a persona with a goal instead of covering every control, and the judge applies its rules to friction candidates only', () => {
+    const friction = explorerSystem('web', 'Persona: a new admin.', [], [], 'friction');
+    expect(friction).toContain('PLAY ONE PERSON WITH ONE GOAL');
+    expect(friction).toContain('Persona: a new admin.');
+    expect(friction).not.toContain('FULL COVERAGE');
+    const input = { screens: [], routines: [], placeholders: [], maxSteps: 10 };
+    const prompt = explorerPrompt({ ...input, lens: 'friction' });
+    expect(prompt).toContain('play the person');
+    expect(prompt).not.toContain('every screen and every control');
+    expect(prompt).not.toContain('report every problem');
+    expect(explorerPrompt({ ...input, goal: 'Buy a mug' })).toContain('Buy a mug');
+    expect(explorerSystem('web', '')).toContain('FULL COVERAGE');
+    expect(judgeSystem([], 'web', true)).toContain('FRICTION RULES');
+    expect(judgeSystem([], 'web')).not.toContain('FRICTION RULES');
+    const base = {
+      id: 'can_1',
+      sessionId: 's',
+      source: 'explorer',
+      fingerprint: 'f',
+      summary: 'x',
+      severity: 'minor',
+      evidence: {},
+      createdAt: '',
+    } as unknown as Candidate;
+    const listed = judgePrompt(['s'], [base, { ...base, id: 'can_2', lens: 'friction' }], []);
+    expect(listed).toMatch(/can_2 \[explorer, minor\] \[friction\]/);
+    expect(listed).not.toMatch(/can_1 [^\n]*\[friction\]/);
   });
 });
 

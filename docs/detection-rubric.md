@@ -125,3 +125,17 @@ into a one-sentence finding that names a consequence.
 Text-shortening helpers in a TUI must measure terminal columns, not UTF-16 code units: every wide
 character otherwise undoes the layout. These detectors are agent-driven, exactly like section 6:
 the explorer sees the captured frames and the judge decides.
+
+## 9. Friction - tier 3, opt-in
+
+A flow can work and still cost a person too much: nine steps for a one-step goal, a label that means something else on another screen, a spinner with no end, a refusal with no next step. The explorer finds none of these while it covers screens for defects, so friction is its own mode: set `agents.explorer.lens: friction`. It applies to `explore` sessions on a screen app (web, desktop, mobile, terminal), and an API app refuses it.
+
+In this mode the explorer plays the persona and goal that the app guide (`instructions.md`) names, applies the usability heuristics (Nielsen, ISO 9241-110) at each step, counts the steps and the seconds to the goal, and notes each place it had to guess. Each friction is a candidate whose text states the heuristic, the counts and the guess. The judge checks it against the screenshot and files it only when the screen shows the friction and the cost is real; a count or a screen that the evidence does not show, or a matter of taste, is dismissed, because an unchecked heuristic finding from a model is mostly noise.
+
+| Finding | Signal |
+| ------- | ------ |
+| Detour | The goal takes more steps than it needs |
+| Mislabel | A control or term differs from another screen, or from the person's words |
+| Silent wait | A load or save with no progress and no end |
+| Dead refusal | An error or refusal with no next step |
+| Hidden action | A needed control that has to be hunted for, or an action with no way back |

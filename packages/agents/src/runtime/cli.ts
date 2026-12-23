@@ -7,7 +7,7 @@ import { serveTools } from '../mcp-server.js';
 import type { EventSink, RoleOutcome, RoleTask, Runtime } from '../types.js';
 import { firstLine } from './model.js';
 import { opencodeCommand } from './opencode.js';
-import { commandProgram, isCodex, isOpencode } from './program.js';
+import { agentEnv, commandProgram, isCodex, isOpencode } from './program.js';
 
 type CliUse = Extract<RoleRuntime, { runtime: 'cli' }>;
 
@@ -57,6 +57,7 @@ type ClaudeResult = {
   total_cost_usd?: unknown;
   modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>;
   origin?: { kind?: string };
+  is_error?: boolean;
 };
 
 type CodexEvent = ClaudeResult & {
@@ -69,7 +70,9 @@ function claudeSummary(claude: ClaudeResult, tokens: TokenUsage | undefined): Pa
   const model = Object.entries(claude.modelUsage ?? {}).sort(
     ([, a], [, b]) => (b.inputTokens ?? 0) + (b.outputTokens ?? 0) - ((a.inputTokens ?? 0) + (a.outputTokens ?? 0)),
   )[0]?.[0];
-  return { text: typeof claude.result === 'string' ? claude.result : '', tokens, model };
+  const text = typeof claude.result === 'string' ? claude.result : '';
+  // A failed run puts the CLI's own final error in `result`; stderr holds its earlier warnings.
+  return { text, tokens, model, ...(claude.is_error && text.trim() ? { error: text.trim() } : {}) };
 }
 
 /**
@@ -85,7 +88,7 @@ function parseClaudeStream(first: ClaudeResult, results: ClaudeResult[]): Parsed
   const answer = results.find((r) => r.origin?.kind !== 'task-notification') ?? first;
   let tokens: TokenUsage | undefined;
   for (const r of results) tokens = addUsage(tokens, usageFrom(r.usage));
-  return claudeSummary({ ...results.at(-1), result: answer.result }, tokens);
+  return claudeSummary({ ...results.at(-1), result: answer.result, is_error: answer.is_error }, tokens);
 }
 
 function parseStructuredEvents(lines: string[]): Parsed {
@@ -285,6 +288,7 @@ export class CliRuntime implements Runtime {
       );
       const child = spawn('/bin/sh', ['-c', command], {
         cwd: workdir,
+        env: agentEnv(commandProgram(command), process.env),
         detached: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       });

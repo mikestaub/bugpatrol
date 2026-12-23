@@ -1664,6 +1664,7 @@ export function explorerTools(
           route: { to: 'judge', reason: 'Explorer reported a visible bug' },
           // The model alone found it, so it never blocks (decision 3).
           blocking: false,
+          ...(session.config.agents.explorer.lens === 'friction' ? { lens: 'friction' as const } : {}),
           observedAt: session.lastCapturedAt,
           createdAt: new Date().toISOString(),
         };

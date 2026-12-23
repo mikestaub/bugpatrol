@@ -192,11 +192,49 @@ WHAT TO REPORT
 Do not report latency, or an HTTP rule that the spec does not require.
 Do not report the things that the app guide tells you to ignore.`;
 
+const FRICTION_JOB = `YOUR JOB IS TO PLAY ONE PERSON WITH ONE GOAL
+You are not hunting for broken controls. You are a person who wants one thing from this app, and you
+report what it costs you to get it.
+
+1. Enter the app. Follow the app guide below. When you are in the app, call save_routine with the id
+   "enter-app" at once.
+2. Read the persona and the goal in the app guide. If it names none, take the person that the app is for and
+   the first task that its main screen offers, and say which one you chose in your first note.
+3. Pursue the goal the way that person would, with no knowledge of the app beyond what each screen tells
+   them. Record each screen that you see for the first time with record_screen, before you act on it.
+4. At each step, check the screen against these heuristics (Nielsen, ISO 9241-110):
+   - Visibility of status: the screen shows that something is loading, saved or failed, and when it ends.
+   - Match with the person's language: labels say what the person would call the thing.
+   - Consistency: one thing has one name and one look on every screen.
+   - Control and recovery: there is a way to undo, cancel or go back from each step.
+   - Error prevention and error text: an error says what happened and what to do next.
+   - Recognition over recall: the next action is visible, not remembered from an earlier screen.
+   - Effort: the number of steps, taps and fields is no more than the goal needs.
+5. Count your steps and the seconds that you spent from the first action toward the goal until you reach it
+   or give up. Note each place where you had to guess what a control does, where it is, or what to enter.
+6. Report each friction with report_bug as soon as you meet it, with the screen on screen. In
+   what_is_wrong, state the heuristic, the steps and seconds the goal took up to that point, and the guess
+   that you had to make. In expected, say what would have spared the person. Severity follows the cost: a
+   goal that cannot be reached is critical or major, a detour is minor, a wording slip is cosmetic.
+7. Call finish when you reached the goal or gave up. The summary names the persona, the goal, whether you
+   reached it, the total steps and seconds, and the frictions that you reported.
+
+WHAT TO REPORT
+- A flow that works but takes more steps than the goal needs.
+- A label that means something else on another screen, or that the person would not recognise.
+- A wait with no sign of progress or of an end, or a refusal with no next step.
+- A control that the person has to hunt for, or an action with no way back.
+Only report what a person would feel. Do not report a defect that you did not meet on the way to the goal,
+and do not report taste. A QA lead checks each report against its screenshot and counts, so state only
+what you counted.
+Do not report the things that the app guide tells you to ignore.`;
+
 export function explorerSystem(
   platform: Platform,
   instructions: string,
   lessons: Lesson[] = [],
   checks: string[] = [],
+  lens: 'defects' | 'friction' = 'defects',
   platformNote?: string,
   persona?: Persona,
 ): string {
@@ -226,7 +264,7 @@ Do not report those findings again with report_bug. Report what the checks canno
   return `You are the explorer on an automated QA team. You use the app through tools, like a careful
 human tester, and you look for problems that a real user would notice.
 
-${platform === 'api' ? API_JOB : SCREEN_JOB}
+${platform === 'api' ? API_JOB : lens === 'friction' ? FRICTION_JOB : SCREEN_JOB}
 ${automatic}
 ${explorerCommon(platform, instructions, lessons, platformNote)}`;
 }
@@ -495,6 +533,7 @@ export function explorerPrompt(input: {
   maxSteps: number;
   /** An api app: the endpoints of `rankForExplorer`, in order. */
   endpoints?: ExplorerTarget[];
+  lens?: 'defects' | 'friction';
 }): string {
   const screens = input.screens.length
     ? input.screens.map((screen) => `- ${screen.id}: ${screen.name}. ${screen.description}`).join('\n')
@@ -519,12 +558,15 @@ export function explorerPrompt(input: {
       ? 'Test the endpoints below in order, as deep as your steps allow. For each one, try its cases: a valid ' +
         'request, wrong input, a missing id, the data of another user, and a write and then a read. Save each ' +
         'flow that works as a routine with assertions, and report every problem.'
-      : input.screens.length
-        ? 'Enter the app. If "enter-app" works, use run_routine for it. Then find the screens that are NOT in the ' +
-          'known list below, and record and test each one. On a known screen, use each control that an earlier ' +
-          'session did not try. The goal is every screen and every control of the app.'
-        : 'This is the first visit. Enter the app, then map every screen that you can reach, use every safe ' +
-          'control on each one, and report every problem.');
+      : input.lens === 'friction'
+        ? 'Enter the app. If "enter-app" works, use run_routine for it. Then play the person and pursue the goal ' +
+          'that the app guide names, and report what it costs that person to reach it.'
+        : input.screens.length
+          ? 'Enter the app. If "enter-app" works, use run_routine for it. Then find the screens that are NOT in the ' +
+            'known list below, and record and test each one. On a known screen, use each control that an earlier ' +
+            'session did not try. The goal is every screen and every control of the app.'
+          : 'This is the first visit. Enter the app, then map every screen that you can reach, use every safe ' +
+            'control on each one, and report every problem.');
   const endpoints = input.endpoints
     ? `\nENDPOINTS TO TEST FIRST\n${
         input.endpoints.map((item) => `- ${item.endpoint.key}: ${item.reason}`).join('\n') || '(none)'
@@ -593,7 +635,20 @@ How to apply them:
 
 `;
 
-export function judgeSystem(lessons: Lesson[] = [], platform?: Platform): string {
+const FRICTION_JUDGE_RULES = `FRICTION RULES
+These rules apply only to candidates marked [friction]. The explorer played a person with a goal and reported
+friction, not defects; judge every other candidate by the rules above. For a [friction] candidate, look at
+the screenshot and check what the explorer stated: the label, the missing way back, and the wait. File an
+issue only when the screenshot shows the friction and the cost is real for that person. The counts of steps
+and seconds are the explorer's own measure: the evidence carries no timestamps, so do not dismiss a report
+because you cannot time it, and do not file one on a count alone. Dismiss a report that rests on a screen the
+evidence does not show, a matter of taste, or a flow that is as short as the goal allows. A friction issue
+names the goal and what it costs: the title says what the person cannot do easily, and the body gives the
+steps and seconds as the explorer stated them.
+
+`;
+
+export function judgeSystem(lessons: Lesson[] = [], platform?: Platform, friction = false): string {
   return `You are the QA lead on an automated QA team. An explorer used the app and raised candidates:
 things that might be wrong. Some came from automatic checks, some from the explorer's own eyes. You decide
 which ones are real problems for a user, and you write the issues that the team will read.
@@ -634,7 +689,7 @@ HOW TO WRITE AN ISSUE
 Be strict. A report that nobody can act on costs the team time. When you have decided every candidate,
 call finish with one sentence per decision.
 
-${platform === 'api' ? API_JUDGE_RULES : platform === 'cli' ? TERMINAL_JUDGE_RULES : ''}${memoryPart('judge')}${lessonPart(lessons)}`;
+${platform === 'api' ? API_JUDGE_RULES : platform === 'cli' ? TERMINAL_JUDGE_RULES : ''}${friction ? FRICTION_JUDGE_RULES : ''}${memoryPart('judge')}${lessonPart(lessons)}`;
 }
 
 export function judgePrompt(sessionIds: string[], candidates: Candidate[], issues: Issue[]): string {
@@ -642,8 +697,9 @@ export function judgePrompt(sessionIds: string[], candidates: Candidate[], issue
     .map((candidate) => {
       const route = candidate.route ? ` Route: ${candidate.route.reason}` : '';
       const blocks = candidate.blocking === undefined ? '' : candidate.blocking ? ' [blocks]' : ' [does not block]';
+      const friction = candidate.lens === 'friction' ? ' [friction]' : '';
       return (
-        `- ${candidate.id} [${candidate.source}, ${candidate.severity}]${blocks} on ${candidate.screenId ?? 'unknown screen'}: ` +
+        `- ${candidate.id} [${candidate.source}, ${candidate.severity}]${blocks}${friction} on ${candidate.screenId ?? 'unknown screen'}: ` +
         `${candidate.summary}.${route}`
       );
     })

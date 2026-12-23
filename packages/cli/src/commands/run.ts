@@ -64,14 +64,8 @@ export async function runCommand(options: RunCommandOptions): Promise<RunResult>
   }
 
   const store = BaselineStore.load(root, imageDigest);
-  if (store.isStaleFor(imageDigest)) {
-    // Comparing across images is what produces a diff storm nobody can explain.
-    const dropped = store.invalidateAll(imageDigest);
-    notes.push(
-      `The runner image changed (${store.imageDigest} -> ${imageDigest}), so ${dropped} baseline(s) were invalidated and re-captured rather than compared across images.`,
-    );
-  }
-  const isFirstRun = store.count === 0;
+  const { isFirstRun, invalidatedKeys, note: invalidationNote } = prepareBaselines(store, imageDigest);
+  if (invalidationNote) notes.push(invalidationNote);
 
   log(`Starting the app: ${requireRun(config).command}`);
   const server = await startApp(config, { cwd: root });
@@ -97,7 +91,7 @@ export async function runCommand(options: RunCommandOptions): Promise<RunResult>
         for (const target of targets) {
           log(`Capturing ${target.id} at ${viewport.name}`);
           live.step(`Capturing ${target.id} at ${viewport.name}`);
-          const screen = await captureOne({ target, viewport, session, config, store, runDir, root });
+          const screen = await captureOne({ target, viewport, session, config, store, invalidatedKeys, runDir, root });
           captured.push(screen);
           live.captured(screen);
         }
@@ -136,6 +130,56 @@ export async function runCommand(options: RunCommandOptions): Promise<RunResult>
 
   live.finished(result.run.id);
   return result;
+}
+
+export type BaselinePreparation = {
+  isFirstRun: boolean;
+  invalidatedKeys: ReadonlySet<string>;
+  note?: string;
+};
+
+/**
+ * Prepares the baseline store for this run.
+ *
+ * Comparing pixels across runner images produces a diff storm, so a digest
+ * change invalidates pixel baselines. The project itself is not on its first
+ * run, though: invariant rules still block, and invalidated keys retain their
+ * previous structural snapshots for change-aware rules on this run.
+ */
+export function prepareBaselines(store: BaselineStore, imageDigest: string): BaselinePreparation {
+  const isFirstRun = store.count === 0;
+  if (!store.isStaleFor(imageDigest)) {
+    return { isFirstRun, invalidatedKeys: new Set() };
+  }
+  const previousDigest = store.imageDigest;
+  const invalidatedKeys = new Set(store.keys());
+  const dropped = store.invalidateAll(imageDigest);
+  return {
+    isFirstRun,
+    invalidatedKeys,
+    note: `The runner image changed (${previousDigest} -> ${imageDigest}), so ${dropped} baseline(s) were invalidated and re-captured rather than compared across images.`,
+  };
+}
+
+/**
+ * Stores a screen's newly captured pixels and structural snapshot when no
+ * pixel baseline exists. When the screen's baseline was invalidated by a
+ * runner image change, returns the previous structural snapshot before
+ * overwriting it on disk so change-aware invariants can still evaluate.
+ */
+export function recordCapturedBaseline(args: {
+  root: string;
+  store: BaselineStore;
+  key: string;
+  viewport: string;
+  actualPath: string;
+  snapshot: ScreenSnapshot;
+  wasInvalidated: boolean;
+}): ScreenSnapshot | undefined {
+  const previousSnapshot = args.wasInvalidated ? loadBaselineSnapshot(args.root, args.key) : undefined;
+  args.store.put(args.key, args.viewport, readFileSync(args.actualPath));
+  saveBaselineSnapshot(args.root, args.key, args.snapshot);
+  return previousSnapshot;
 }
 
 /** Names the screens whose third-party images the gate blocked, since whether those images render went unchecked. */
@@ -235,10 +279,11 @@ async function captureOne(args: {
   session: Awaited<ReturnType<typeof openSession>>;
   config: BugpatrolConfig;
   store: BaselineStore;
+  invalidatedKeys: ReadonlySet<string>;
   runDir: string;
   root: string;
 }): Promise<CapturedScreen> {
-  const { target, viewport, session, config, store, runDir } = args;
+  const { target, viewport, session, config, store, invalidatedKeys, runDir } = args;
   const slug = `${slugify(target.id)}--${viewport.name}`;
   const actualPath = join(runDir, `${slug}.actual.png`);
 
@@ -252,17 +297,25 @@ async function captureOne(args: {
   const key = baselineKeyFor(target.id, viewport.name);
   const baselinePath = store.pathFor(key);
 
-  // First sight of this screen: record the baseline and say so. Nothing can
-  // regress against a baseline it just created, and reporting otherwise would
-  // be the first-run avalanche.
+  // First sight of this screen (or pixel re-capture after a runner image change):
+  // record the new baseline pixels and snapshot. On image invalidation, retain
+  // the previous structural snapshot so change-aware invariants still evaluate.
   if (!baselinePath || !existsSync(baselinePath)) {
-    store.put(key, viewport.name, readFileSync(actualPath));
-    saveBaselineSnapshot(args.root, key, output.snapshot);
+    const previousSnapshot = recordCapturedBaseline({
+      root: args.root,
+      store,
+      key,
+      viewport: viewport.name,
+      actualPath,
+      snapshot: output.snapshot,
+      wasInvalidated: invalidatedKeys.has(key),
+    });
     return {
       screenId: target.id,
       url: target.url,
       viewport: viewport.name,
       snapshot: output.snapshot,
+      baselineSnapshot: previousSnapshot,
       baselineCreated: true,
       artifacts: { actual: actualPath },
       planReason: 'always-on',

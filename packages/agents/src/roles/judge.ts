@@ -29,8 +29,11 @@ export async function runJudge(
       role: 'judge' as const,
       sessionId: session.sessionId,
       system:
-        judgeSystem(lessonsFor(await session.workspace.readMemory(), 'judge'), session.config.app.platform) +
-        (extended ? personaJudgeInstructions : ''),
+        judgeSystem(
+          lessonsFor(await session.workspace.readMemory(), 'judge'),
+          session.config.app.platform,
+          candidates.some((candidate) => candidate.lens === 'friction'),
+        ) + (extended ? personaJudgeInstructions : ''),
       prompt:
         judgePrompt(
           opts.sessionIds,

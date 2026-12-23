@@ -621,6 +621,11 @@ export const agentsSchema = z
         record: z.boolean().default(false),
         /** Full coverage needs many actions: one step is one tool call. */
         maxSteps: z.number().int().positive().default(150),
+        /**
+         * What a session looks for. `defects` covers every screen and control for broken behaviour;
+         * `friction` plays the persona and goal of the app guide and reports what the goal costs.
+         */
+        lens: z.enum(['defects', 'friction']).default('defects'),
       })
       .prefault({}),
     judge: z
@@ -865,6 +870,13 @@ export const bugpatrolConfigSchema = z
       });
     }
     const { readOnly, platform } = config.app;
+    if (config.agents.explorer.lens === 'friction' && platform === 'api') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['agents', 'explorer', 'lens'],
+        message: 'The friction lens judges what a person goes through on screen, so an API app cannot use it.',
+      });
+    }
     if (readOnly && !['web', 'electron', 'api'].includes(platform) && !Object.keys(readOnly.proxy).length) {
       ctx.addIssue({
         code: 'custom',

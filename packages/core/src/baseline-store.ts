@@ -55,6 +55,10 @@ export class BaselineStore {
     return Object.keys(this.manifest.entries).length;
   }
 
+  keys(): BaselineKey[] {
+    return Object.keys(this.manifest.entries);
+  }
+
   has(key: BaselineKey): boolean {
     return this.manifest.entries[key] !== undefined;
   }

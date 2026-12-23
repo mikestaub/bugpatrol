@@ -290,7 +290,7 @@ export async function executeRun(options: PipelineOptions): Promise<RunResult> {
   if (incomplete)
     notes.push('This run is INCOMPLETE: coverage, baseline evidence, or decision budget was unavailable.');
 
-  const created = options.screens.filter((s) => s.baselineCreated).length;
+  const created = options.screens.filter((s) => s.baselineCreated && !s.baselineSnapshot).length;
   if (created > 0) {
     notes.push(
       `${created} baseline(s) captured for the first time. Nothing can regress against a baseline it just created.`,

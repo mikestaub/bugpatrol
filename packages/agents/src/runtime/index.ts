@@ -39,5 +39,5 @@ export function runtimeProblem(
   return undefined;
 }
 
-export { commandProgram, onPath } from './program.js';
+export { commandProgram, onPath, withheldKeys } from './program.js';
 export { CliRuntime, ModelRuntime };

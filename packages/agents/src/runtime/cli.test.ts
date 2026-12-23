@@ -143,6 +143,13 @@ console.log('cli complete');
 });
 
 describe('CLI token usage', () => {
+  it('reports the final error of a failed claude run, not the warnings before it', () => {
+    const failed = JSON.stringify({ type: 'result', is_error: true, result: 'Credit balance is too low', usage: {} });
+    expect(parseCliOutput(failed, undefined).error).toBe('Credit balance is too low');
+    const ok = JSON.stringify({ type: 'result', is_error: false, result: 'done', usage: {} });
+    expect(parseCliOutput(ok, undefined).error).toBeUndefined();
+  });
+
   it('reads the result, the usage, the list price, and the model from claude --output-format json', () => {
     const out = JSON.stringify({
       type: 'result',

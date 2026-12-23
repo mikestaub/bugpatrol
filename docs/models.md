@@ -83,7 +83,7 @@ A local agent CLI uses your existing login, so you do not need an API key. Bugpa
 
 | `use:` | CLI | Notes |
 | --- | --- | --- |
-| `claude` | [Claude Code](https://claude.com/claude-code) | |
+| `claude` | [Claude Code](https://claude.com/claude-code) | Does not receive `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` from your environment, so a key in your app's shell cannot replace the login. To bill a key, set it in the command: `ANTHROPIC_API_KEY=... claude ...` |
 | `codex` | [Codex CLI](https://github.com/openai/codex) | |
 | `kimi` | [Kimi CLI](https://github.com/MoonshotAI/kimi-cli) | |
 | `opencode` | [opencode](https://opencode.ai) | 1.x (`npm i -g opencode-ai@1`). Where the installed opencode is 2.x, Bugpatrol runs 1.x through `npx -y --allow-scripts=opencode-ai opencode-ai@1`, and says so in the session log |

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
-import { detectCapabilities, onPath, runtimeProblem } from '@bugpatrol/agents';
+import { detectCapabilities, onPath, runtimeProblem, withheldKeys } from '@bugpatrol/agents';
 import {
   type BugpatrolConfig,
   ConfigError,
@@ -220,6 +220,14 @@ function agentChecks(config: BugpatrolConfig, source: string, env: NodeJS.Proces
         ? `cli: ${use.agent ?? use.command.split(' ')[0]}`
         : `${use.via}: ${use.model ?? 'default model'}`;
     checks.push({ name: role, ok: !problem, detail: problem ?? `The ${role} uses ${label}`, fatal: true });
+    const withheld = use.runtime === 'cli' ? withheldKeys(use.command, env) : [];
+    if (withheld.length > 0)
+      checks.push({
+        name: `${role} key`,
+        ok: false,
+        fatal: false,
+        detail: `${withheld.join(' and ')} ${withheld.length > 1 ? 'are' : 'is'} set, but the ${role} runs the signed-in Claude login and does not receive it. To bill that key instead, set it in the command: use: { runtime: cli, command: "ANTHROPIC_API_KEY=... claude ..." }.`,
+      });
   }
   if (config.agents.github.enabled) {
     const installed = spawnSync('gh', ['--version'], { stdio: 'ignore' }).status === 0;
